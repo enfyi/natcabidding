@@ -112,7 +112,7 @@ const holidayState = c.manualDatePickerState(panel);
 holidayState.mode = 'multiple'; holidayState.dates.add('2027-07-04');
 assert.equal(c.manualLeavePreflight(panel).errors.length, 0, 'PF can select July 4 with two DEV slots');
 Object.assign(c, {
-  currentRoundNumber: () => 4, openAreaBidRound: () => 4,
+  currentRoundNumber: () => 4, openAreaBidRound: () => 4, canEnterLateRoundLeave: () => true,
   formatDateTime: () => 'now', controllerName: p => p.initials,
   submissionRoleLabel: () => 'Intake', formatLeaveRangeFromKeys: keys => keys.join(', '),
   addDaysToDateKey: () => '',
@@ -125,6 +125,12 @@ assert.equal(holiday.chargedDays, 1);
 assert.equal(holiday.requests[0].dateKeys[0], '2027-07-04', 'Charged holiday remains in the saved request');
 fields['[data-manual-leave-round]'].value = '3'; c.openAreaBidRound = () => 3;
 assert.equal(prepareHoliday().chargedDays, 1, 'Earlier rounds still charge the holiday');
+for (const [round, chargedDays] of [[5, 1], [6, 0]]) {
+  fields['[data-manual-leave-round]'].value = String(round);
+  const bid = prepareHoliday();
+  assert.equal(bid.chargedDays, chargedDays);
+  assert.equal(bid.requests[0].dateKeys[0], '2027-07-04', 'Holiday is retained even when immediately credited');
+}
 fields['[data-manual-leave-round]'].value = '4'; c.openAreaBidRound = () => 4;
 slots['2027-07-04'].devOpen = 0;
 assert.ok(c.manualLeavePreflight(panel).errors.some(message => message.includes('Full dates')), 'Holiday still requires DEV capacity');
@@ -152,3 +158,12 @@ for (const role of ['CPC', 'DEV']) {
   assert.equal(c.chargeableLeaveDateKeys(['2027-07-04', '2027-07-05'], 'PF', 4).length, 2);
 }
 console.log('PASS holiday/in-lieu Round 4 charges, Round 5 personal credits, and separate CPC/DEV area usage');
+
+c.leaveCommittedItems = () => [
+  { initials: 'PF', round: 5, dateKeys: ['2027-07-04'] },
+  { initials: 'PF', round: 6, dateKeys: ['2027-07-05'] },
+];
+assert.equal(c.leaveHolidayCreditsForRound(5), 0);
+assert.equal(c.leaveHolidayCreditsForRound(6), 1, 'Round 6 refunds Round 5 only; its own holiday already has zero net charge');
+assert.equal(c.leaveHolidayDateSet(c.leaveCommittedItems()).size, 2, 'Both holidays appear in the holiday count');
+console.log('PASS deferred Round 5 credit and zero-net-charge Round 6 holiday');
