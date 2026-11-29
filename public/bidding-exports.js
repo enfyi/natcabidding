@@ -3,20 +3,25 @@
 // Validation uses saved exact dates, never reconstructed date ranges.
 const VALIDATION_EXPORT_AREAS = ["Area A", "Area B", "Area C", "Area D", "Area E", "Area F", "TMU"];
 
+const VALIDATION_ROUNDS = [1, 2, 3, 4, 5, 6];
+const VALIDATION_ROUND_HEADERS = VALIDATION_ROUNDS.map(round => `R${round}`);
+const VALIDATION_CPC_COLUMN = 12;
+const VALIDATION_DEV_COLUMN = 22;
+
 function validationAreaSlotsSheet(area, people, rounds, detailRowCount, year) {
   const formula = text => ({ formula: text });
-  const rows = Array.from({ length: 5 }, () => Array(25).fill(""));
+  const rows = Array.from({ length: 5 }, () => Array(31).fill(""));
   rows[0][0] = `${area} ${year}`;
 
-  rows[3][10] = "CPC Slots";
-  rows[3][18] = "Developmental Slots";
-  const hoursHeader = ["Hrs", "R1", "R2", "R3", "R4", "Hrs Left", "Initial", "Holidays"];
-  const slotsHeader = ["Slots", "R1", "R2", "R3", "R4", "Slot Left", "Initial"];
-  rows[4].splice(0, 9, "#", ...hoursHeader);
-  rows[4].splice(10, 7, ...slotsHeader);
-  rows[4].splice(18, 7, ...slotsHeader);
+  rows[3][VALIDATION_CPC_COLUMN] = "CPC Slots";
+  rows[3][VALIDATION_DEV_COLUMN] = "Developmental Slots";
+  const hoursHeader = ["Hrs", ...VALIDATION_ROUND_HEADERS, "Hrs Left", "Initial"];
+  const slotsHeader = ["Slots", ...VALIDATION_ROUND_HEADERS, "Slot Left", "Initial"];
+  rows[4].splice(0, 11, "#", ...hoursHeader, "Holidays");
+  rows[4].splice(VALIDATION_CPC_COLUMN, slotsHeader.length, ...slotsHeader);
+  rows[4].splice(VALIDATION_DEV_COLUMN, slotsHeader.length, ...slotsHeader);
   const put = (r, c, value) => {
-    while (rows.length < r) rows.push(Array(25).fill(""));
+    while (rows.length < r) rows.push(Array(31).fill(""));
     rows[r - 1][c] = value;
   };
   const ghost = record => record.snapshot.is_ghost_bidder || record.person.bid_role === "GL";
@@ -35,67 +40,57 @@ function validationAreaSlotsSheet(area, people, rounds, detailRowCount, year) {
   const total = (column, start, count) => count
     ? formula(`IF(COUNT(${column}${start}:${column}${start + count - 1})<${count},"n.a.",SUM(${column}${start}:${column}${start + count - 1}))`)
     : 0;
-  const fillHours = (group, start, column) => {
-    const initialColumn = spreadsheetColumnName(column + 6);
+  const fillSummary = (group, start, column, slots = false) => {
+    const initialColumn = spreadsheetColumnName(column + 8);
     group.forEach((record, index) => {
       const r = start + index;
       const key = `${initialColumn}${r}`;
-      put(r, column + 6, record.person.initials);
-      put(r, column, formula(lookup(1, `${year} Hrs`, key)));
-      for (let round = 1; round <= 4; round++) put(r, column + round, formula(lookup(round, "Hrs", key)));
-      const range = `${spreadsheetColumnName(column)}${r}:${spreadsheetColumnName(column + 4)}${r}`;
-      put(r, column + 5, formula(`IF(COUNT(${range})<5,"",${spreadsheetColumnName(column)}${r}-SUM(${spreadsheetColumnName(column + 1)}${r}:${spreadsheetColumnName(column + 4)}${r}))`));
+      put(r, column + 8, record.person.initials);
+      const allowance = lookup(1, `${year} Hrs`, key);
+      put(r, column, formula(slots ? `IF(COUNT(${allowance})=0,"",ROUNDUP((${allowance})/8,0))` : allowance));
+      for (const round of VALIDATION_ROUNDS) {
+        put(r, column + round, formula(lookup(round, slots ? `R${round}` : "Hrs", key)));
+      }
+      const first = `${spreadsheetColumnName(column)}${r}`;
+      const last = `${spreadsheetColumnName(column + 6)}${r}`;
+      put(r, column + 7, formula(`IF(COUNT(${first}:${last})<7,"",${first}-SUM(${spreadsheetColumnName(column + 1)}${r}:${last}))`));
     });
     const end = start + group.length;
-    for (let c = 0; c < 6; c++) put(end, column + c, total(spreadsheetColumnName(column + c), start, group.length));
-    put(end, column + 6, "Total");
+    for (let c = 0; c < 8; c++) put(end, column + c, total(spreadsheetColumnName(column + c), start, group.length));
+    put(end, column + 8, "Total");
   };
-  fillHours(regular, 6, 1);
+  fillSummary(regular, 6, 1);
   regular.forEach((record, index) => {
     const r = index + 6;
     put(r, 0, index + 1);
     const end = Math.max(3, detailRowCount);
-    const base = `'Date Detail'!$A$3:$A$${end},"${area}",'Date Detail'!$D$3:$D$${end},H${r},'Date Detail'!$H$3:$H$${end},"approved",'Date Detail'!$J$3:$J$${end},"No"`;
-    put(r, 8, formula(`COUNTIFS(${base},'Date Detail'!$K$3:$K$${end},"Yes")+COUNTIFS(${base},'Date Detail'!$K$3:$K$${end},"No",'Date Detail'!$L$3:$L$${end},"Yes")`));
+    const base = `'Date Detail'!$A$3:$A$${end},"${area}",'Date Detail'!$D$3:$D$${end},J${r},'Date Detail'!$H$3:$H$${end},"approved",'Date Detail'!$J$3:$J$${end},"No"`;
+    put(r, 10, formula(`COUNTIFS(${base},'Date Detail'!$K$3:$K$${end},"Yes")+COUNTIFS(${base},'Date Detail'!$K$3:$K$${end},"No",'Date Detail'!$L$3:$L$${end},"Yes")`));
   });
-  put(regular.length + 6, 8, total("I", 6, regular.length));
-  const fillSlots = (group, column) => {
-    group.forEach((record, index) => {
-      const r = index + 6;
-      const key = `${spreadsheetColumnName(column + 6)}${r}`;
-      put(r, column + 6, record.person.initials);
-      put(r, column, formula(`IF(COUNT(${lookup(1, `${year} Hrs`, key)})=0,"",ROUNDUP((${lookup(1, `${year} Hrs`, key)})/8,0))`));
-      // Round counts are the same as round hours / the saved schedule, without assuming a missing schedule.
-      for (let round = 1; round <= 4; round++) put(r, column + round, formula(lookup(round, `R${round}`, key)));
-      const range = `${spreadsheetColumnName(column)}${r}:${spreadsheetColumnName(column + 4)}${r}`;
-      put(r, column + 5, formula(`IF(COUNT(${range})<5,"",${spreadsheetColumnName(column)}${r}-SUM(${spreadsheetColumnName(column + 1)}${r}:${spreadsheetColumnName(column + 4)}${r}))`));
-    });
-    for (let c = 0; c < 6; c++) put(group.length + 6, column + c, total(spreadsheetColumnName(column + c), 6, group.length));
-    put(group.length + 6, column + 6, "Total");
-  };
-  fillSlots(cpc, 10);
-  fillSlots(dev, 18);
-  rows[2][10] = "CPC Total Slots:";
-  rows[2][12] = formula(`K${cpc.length + 6}`);
-  rows[2][14] = "Slots Left:";
-  rows[2][16] = formula(`P${cpc.length + 6}`);
-  rows[2][18] = "DEV Total Slots:";
-  rows[2][20] = formula(`S${dev.length + 6}`);
-  rows[2][22] = "Slots Left:";
-  rows[2][24] = formula(`X${dev.length + 6}`);
+  put(regular.length + 6, 10, total("K", 6, regular.length));
+  fillSummary(cpc, 6, VALIDATION_CPC_COLUMN, true);
+  fillSummary(dev, 6, VALIDATION_DEV_COLUMN, true);
+  rows[2][12] = "CPC Total Slots:";
+  rows[2][14] = formula(`M${cpc.length + 6}`);
+  rows[2][17] = "Slots Left:";
+  rows[2][19] = formula(`T${cpc.length + 6}`);
+  rows[2][22] = "DEV Total Slots:";
+  rows[2][24] = formula(`W${dev.length + 6}`);
+  rows[2][27] = "Slots Left:";
+  rows[2][29] = formula(`AD${dev.length + 6}`);
   const ghosts = people.filter(ghost);
   const ghostTitle = dev.length + 9;
-  put(ghostTitle, 18, "Ghost Bids (excluded from slot totals)");
-  hoursHeader.slice(0, 7).forEach((header, index) => put(ghostTitle + 1, 18 + index, header));
-  fillHours(ghosts, ghostTitle + 2, 18);
+  put(ghostTitle, VALIDATION_DEV_COLUMN, "Ghost Bids (excluded from slot totals)");
+  hoursHeader.forEach((header, index) => put(ghostTitle + 1, VALIDATION_DEV_COLUMN + index, header));
+  fillSummary(ghosts, ghostTitle + 2, VALIDATION_DEV_COLUMN);
   return { name: `${area} Slots`, kind: "slots", rows, freezeColumns: 0, headerRow: 5, noFilter: true,
     counts: { regular: regular.length, cpc: cpc.length, dev: dev.length, ghosts: ghosts.length }, ghostTitle,
-    extraHeaderRows: [ghostTitle + 1], mergeRanges: ["A1:Y1", "K3:L3", "O3:P3", "S3:T3", "W3:X3", "K4:Q4", "S4:Y4", `S${ghostTitle}:Y${ghostTitle}`],
+    mergeRanges: ["A1:AE1", "M3:N3", "R3:S3", "W3:X3", "AB3:AC3", "M4:U4", "W4:AE4", `W${ghostTitle}:AE${ghostTitle}`],
     tables: [
-      { ref: `A5:I${regular.length + 6}`, style: "TableStyleLight1" },
-      { ref: `K5:Q${cpc.length + 6}`, style: "TableStyleMedium2" },
-      { ref: `S5:Y${dev.length + 6}`, style: "TableStyleMedium2" },
-      { ref: `S${ghostTitle + 1}:Y${ghostTitle + 2 + ghosts.length}`, style: "TableStyleLight1" },
+      { ref: `A5:K${regular.length + 6}`, style: "TableStyleLight1" },
+      { ref: `M5:U${cpc.length + 6}`, style: "TableStyleMedium2" },
+      { ref: `W5:AE${dev.length + 6}`, style: "TableStyleMedium2" },
+      { ref: `W${ghostTitle + 1}:AE${ghostTitle + 2 + ghosts.length}`, style: "TableStyleLight1" },
     ] };
 }
 
@@ -109,10 +104,10 @@ function validationExportSheets(records, areas, year, startKey, endKey, exported
   for (const area of areas) {
     const people = sorted.filter(record => record.person.area === area);
     const prefix = area.replace("Area ", "");
-    const roundDates = people.map(record => [1, 2, 3, 4].map(round => record.snapshot.leave
+    const roundDates = people.map(record => VALIDATION_ROUNDS.map(round => record.snapshot.leave
       .filter(row => row.round_number === round && row.status === "approved")
       .flatMap(row => (row.dates || []).filter(day => !day.is_rdo).map(day => day.leave_date)).sort()));
-    for (let round = 1; round <= 4; round += 1) {
+    for (const round of VALIDATION_ROUNDS) {
       const dateCount = Math.max(10, ...roundDates.map(dates => dates[round - 1].length));
       const dateStart = round + 7;
       const hourColumn = dateStart + dateCount;
@@ -149,7 +144,7 @@ function validationExportSheets(records, areas, year, startKey, endKey, exported
         tables: [{ ref: `A2:${spreadsheetColumnName(header.length - 1)}${Math.max(3, rows.length)}`, style: "TableStyleLight1" }] });
     }
     for (const record of people) {
-      for (const request of record.snapshot.leave.filter(row => row.round_number >= 1 && row.round_number <= 4)) {
+      for (const request of record.snapshot.leave.filter(row => VALIDATION_ROUNDS.includes(row.round_number))) {
         const dates = request.dates || [];
         if (!dates.length) detail.push([area, record.person.first_name, record.person.last_name, record.person.initials, request.round_number, request.priority, "", request.status, "", "", "", "", request.is_ghost_bid ? "Yes" : "No"]);
         for (const day of dates) detail.push([area, record.person.first_name, record.person.last_name, record.person.initials, request.round_number, request.priority, excelDate(day.leave_date), request.status,
@@ -182,24 +177,24 @@ function validationCellStyle(sheet, r, c, value) {
   const row = r + 1;
   if (row === 1) return 21;
   if (row === 3) {
-    if ([10, 18].includes(c)) return 29;
-    if ([12, 20].includes(c)) return 8;
-    if ([14, 22].includes(c)) return 30;
-    if ([16, 24].includes(c)) return 9;
+    if ([12, 22].includes(c)) return 29;
+    if ([14, 24].includes(c)) return 8;
+    if ([17, 27].includes(c)) return 30;
+    if ([19, 29].includes(c)) return 9;
   }
-  if (row === 4 && [10, 18].includes(c)) return 15;
-  if (row === sheet.ghostTitle && c >= 18) return 19;
-  if (row === 5 || row === sheet.ghostTitle + 1 && c >= 18) return [9, 17].includes(c) ? 3 : c >= 10 && c <= 16 ? 33 : 1;
-  const blocks = [{ start: 6, count: sheet.counts.regular, first: 1, last: 8 },
-    { start: 6, count: sheet.counts.cpc, first: 10, last: 16 },
-    { start: 6, count: sheet.counts.dev, first: 18, last: 24 },
-    { start: sheet.ghostTitle + 2, count: sheet.counts.ghosts, first: 18, last: 24 }];
+  if (row === 4 && [12, 22].includes(c)) return 15;
+  if (row === sheet.ghostTitle && c >= VALIDATION_DEV_COLUMN) return 19;
+  if (row === 5 || row === sheet.ghostTitle + 1 && c >= VALIDATION_DEV_COLUMN) return [11, 21].includes(c) ? 3 : c >= 12 && c <= 20 ? 33 : 1;
+  const blocks = [{ start: 6, count: sheet.counts.regular, first: 1, last: 10 },
+    { start: 6, count: sheet.counts.cpc, first: VALIDATION_CPC_COLUMN, last: 20 },
+    { start: 6, count: sheet.counts.dev, first: VALIDATION_DEV_COLUMN, last: 30 },
+    { start: sheet.ghostTitle + 2, count: sheet.counts.ghosts, first: VALIDATION_DEV_COLUMN, last: 30 }];
   const block = blocks.find(b => row >= b.start && row <= b.start + b.count && c >= b.first && c <= b.last);
   if (!block) return 0;
   const total = row === block.start + block.count;
-  const initials = c === (block.first === 1 ? 7 : block.last);
-  const balance = c === block.first + 5;
-  if (block.first === 10) return total ? initials ? 32 : 24 : initials ? 31 : balance ? 10 : 16;
+  const initials = c === (block.first === 1 ? 9 : block.last);
+  const balance = c === block.first + 7;
+  if (block.first === VALIDATION_CPC_COLUMN) return total ? initials ? 32 : 24 : initials ? 31 : balance ? 10 : 16;
   return total ? initials ? 6 : balance ? 11 : 7 : initials ? 4 : balance ? 10 : 0;
 }
 
@@ -207,13 +202,19 @@ function validationWorksheetXml(sheet, format, tables) {
   const ns = "http://schemas.openxmlformats.org";
   const columns = Math.max(...sheet.rows.map(row => row.length));
   const headerRow = sheet.headerRow || 2;
-  const widths = sheet.kind === "slots" ? format.slotsWidths : sheet.kind === "round" ? format.roundWidths[sheet.round - 1] : {};
+  const templateRound = Math.min(sheet.round, format.roundWidths.length);
+  const widths = sheet.kind === "slots" ? format.slotsWidths : sheet.kind === "round" ? format.roundWidths[templateRound - 1] : {};
+  const addedSlotColumns = [6, 7, 17, 18, 27, 28];
   const width = c => {
+    if (sheet.kind === "slots") {
+      const templateColumn = c - addedSlotColumns.filter(column => column <= c).length;
+      return widths[templateColumn] || 16;
+    }
     if (sheet.kind === "round") {
-      const dateStart = sheet.round + 7;
-      const extra = columns - (sheet.round + 20);
-      if (c >= dateStart && c < columns - 3) return widths[dateStart];
-      if (c >= columns - 3) return widths[c - extra] || 16;
+      if (c > templateRound && c <= sheet.round) return widths[templateRound];
+      if (c >= sheet.round + 7 && c < columns - 3) return widths[templateRound + 7];
+      if (c >= columns - 3) return widths[c - columns + templateRound + 20] || 16;
+      if (c > sheet.round) return widths[c - (sheet.round - templateRound)] || 16;
     }
     return widths[c] || 16;
   };
@@ -226,14 +227,14 @@ function validationWorksheetXml(sheet, format, tables) {
     if (value === "" || value == null) return `<c r="${ref}" s="${style}"/>`;
     return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
   }).join("")}</row>`).join("");
-  const rounded = sheet.kind === "slots" ? [10, 18].flatMap(column => {
-    const count = column === 10 ? sheet.counts.cpc : sheet.counts.dev;
+  const rounded = sheet.kind === "slots" ? [VALIDATION_CPC_COLUMN, VALIDATION_DEV_COLUMN].flatMap(column => {
+    const count = column === VALIDATION_CPC_COLUMN ? sheet.counts.cpc : sheet.counts.dev;
     return Array.from({ length: count }, (_, i) => {
       const r = i + 6;
       const cell = sheet.rows[r - 1][column];
       // Reuse the source lookup from the allocation formula, so highlights react to edits.
       const raw = cell.formula.slice(cell.formula.indexOf("ROUNDUP(") + 8, -4);
-      return `<conditionalFormatting sqref="${spreadsheetColumnName(column)}${r}"><cfRule type="expression" dxfId="${format.roundedDxf}" priority="${i + (column === 18 ? sheet.counts.cpc : 0) + 1}"><formula>${escapeXml(`AND(ISNUMBER(${spreadsheetColumnName(column)}${r}),MOD(${raw},1)<>0)`)}</formula></cfRule></conditionalFormatting>`;
+      return `<conditionalFormatting sqref="${spreadsheetColumnName(column)}${r}"><cfRule type="expression" dxfId="${format.roundedDxf}" priority="${i + (column === VALIDATION_DEV_COLUMN ? sheet.counts.cpc : 0) + 1}"><formula>${escapeXml(`AND(ISNUMBER(${spreadsheetColumnName(column)}${r}),MOD(${raw},1)<>0)`)}</formula></cfRule></conditionalFormatting>`;
     });
   }).join("") : "";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="${ns}/spreadsheetml/2006/main" xmlns:r="${ns}/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0">${sheet.kind === "slots" ? "" : `<pane xSplit="${sheet.freezeColumns}" ySplit="${headerRow}" topLeftCell="${spreadsheetColumnName(sheet.freezeColumns)}${headerRow + 1}" activePane="bottomRight" state="frozen"/>`}</sheetView></sheetViews><cols>${Array.from({ length: columns }, (_, i) => `<col min="${i + 1}" max="${i + 1}" width="${width(i)}" customWidth="1"/>`).join("")}</cols><sheetData>${rows}</sheetData>${sheet.kind === "detail" ? `<autoFilter ref="A2:M${sheet.rows.length}"/>` : ""}${sheet.mergeRanges?.length ? `<mergeCells count="${sheet.mergeRanges.length}">${sheet.mergeRanges.map(ref => `<mergeCell ref="${ref}"/>`).join("")}</mergeCells>` : ""}${rounded}${tables.length ? `<tableParts count="${tables.length}">${tables.map(t => `<tablePart r:id="table${t.id}"/>`).join("")}</tableParts>` : ""}</worksheet>`;
@@ -289,7 +290,7 @@ async function downloadValidationXlsx(form) {
         const { data, error: readError } = await client.rpc("read_admin_bidder_editor", { requested_bid_year: year, target_bidder_id: person.profile_id });
         if (readError) throw readError;
         if (!data?.person || !Array.isArray(data.snapshot?.leave)) throw new Error("Saved bidding details are incomplete. Try refreshing and exporting again.");
-        if (data.snapshot.leave.some(row => row.status === "approved" && row.round_number >= 1 && row.round_number <= 4 && !row.dates?.length)) throw new Error(`${person.initials}: an approved bid has no saved exact dates. Correct the bid before exporting.`);
+        if (data.snapshot.leave.some(row => row.status === "approved" && VALIDATION_ROUNDS.includes(row.round_number) && !row.dates?.length)) throw new Error(`${person.initials}: an approved bid has no saved exact dates. Correct the bid before exporting.`);
         return data;
       }));
       records.push(...results);

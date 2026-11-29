@@ -18441,7 +18441,7 @@ function loadBiddingExports() {
   biddingExportsPromise = new Promise((resolve, reject) => {
     const script = document.createElement("script");
     let settled = false;
-    script.src = new URL("./bidding-exports.js?v=20261106-on-demand-exports", window.location.href).href;
+    script.src = new URL("./bidding-exports.js?v=20261129-validation-rounds", window.location.href).href;
     const timer = setTimeout(() => fail(), 15000);
     function fail() {
       if (settled) return;

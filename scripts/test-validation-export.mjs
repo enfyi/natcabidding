@@ -18,9 +18,14 @@ const record = (area, initials, fourTen = false) => ({
   ] },
 });
 const a = record('Area A', 'AA');
+a.snapshot.leave.push(
+  { round_number: 5, priority: 1, status: 'approved', dates: [{ leave_date: '2027-10-01', charged: true }] },
+  { round_number: 6, priority: 1, status: 'approved', dates: [{ leave_date: '2027-11-01', is_holiday: true }] },
+  { round_number: 6, priority: 2, status: 'pending', dates: [{ leave_date: '2027-11-02', charged: true }] },
+);
 const b = record('Area B', 'BB', true);
 const sheets = context.validationExportSheets([a, b], ['Area A', 'Area B'], 2027, '2027-01-10', '2028-01-08', 'test');
-assert.equal(sheets.length, 11);
+assert.equal(sheets.length, 15);
 assert.equal(sheets[0].name, 'Area A Slots');
 assert.equal(sheets[1].name, 'Area B Slots');
 const findSheet = name => sheets.find(sheet => sheet.name === name);
@@ -40,24 +45,42 @@ assert.ok(!findSheet('Export Notes'));
 assert.equal(findSheet('B Round 1').rows[2][21], 10);
 assert.equal(findSheet('A Round 2').rows[2][9], '', 'Pending dates are excluded from approved round sheets');
 assert.equal(findSheet('A Round 2').rows[2][1].formula, "'A Round 1'!B3");
-assert.equal(findSheet('Date Detail').rows.length, 30, 'Date detail includes approved, pending and cancelled dates from both areas');
+assert.equal(findSheet('Date Detail').rows.length, 33, 'Date detail includes approved, pending and cancelled dates from both areas');
 assert.equal(findSheet('Date Detail').rows[2][10], 'Yes');
 assert.ok(findSheet('Date Detail').rows.some(row => row[7] === 'cancelled'));
 assert.ok(!a1.rows.flat().includes('BB'), 'Areas must not mix');
-assert.match(sheets[0].rows[5][1].formula, /MATCH\(H6,'A Round 1'/);
-assert.match(sheets[0].rows[5][10].formula, /ROUNDUP/);
-assert.match(sheets[1].rows[5][11].formula, /'B Round 1'!\$B/);
+assert.match(sheets[0].rows[5][1].formula, /MATCH\(J6,'A Round 1'/);
+assert.match(sheets[0].rows[5][12].formula, /ROUNDUP/);
+assert.match(sheets[1].rows[5][13].formula, /'B Round 1'!\$B/);
 assert.equal(sheets[0].headerRow, 5);
+for (const [round, date] of [[5, '2027-10-01'], [6, '2027-11-01']]) {
+  const sheet = findSheet(`A Round ${round}`);
+  assert.equal(sheet.rows[2][round + 7].date, date);
+  assert.equal(sheet.rows[2][round + 8], '', 'Pending dates stay off the approved round sheet');
+  assert.ok(findSheet('Date Detail').rows.some(row => row[4] === round && row[6].date === date));
+  for (const column of [1, 12, 22]) {
+    assert.equal(sheets[0].rows[4][column + round], `R${round}`);
+    if (column !== 22) assert.match(sheets[0].rows[5][column + round].formula, new RegExp(`'A Round ${round}'!`));
+  }
+}
+assert.equal(findSheet('A Round 6').rows[2][5].formula, "'A Round 5'!F3");
+assert.match(findSheet('A Round 6').rows[2][7].formula, /SUM\(B3:G3\)/);
+assert.match(sheets[0].rows[5][8].formula, /SUM\(C6:H6\)/);
+assert.match(sheets[0].rows[5][19].formula, /SUM\(N6:S6\)/);
+
 const developer = record('Area A', 'DV');
 developer.person.bid_role = 'R-DEV';
 const ghost = record('Area A', 'GH');
 ghost.snapshot.is_ghost_bidder = true;
 const grouped = context.validationExportSheets([a, developer, ghost], ['Area A'], 2027, '2027-01-10', '2028-01-08', 'test')[0];
-assert.equal(grouped.rows[5][16], 'AA');
-assert.equal(grouped.rows[5][24], 'DV');
-assert.ok(grouped.rows.some(row => row[18] === 'Ghost Bids (excluded from slot totals)'));
-assert.ok(grouped.rows.some(row => row[24] === 'GH'));
-assert.ok(!grouped.rows.some(row => row[16] === 'GH'));
+assert.equal(grouped.rows[5][20], 'AA');
+assert.equal(grouped.rows[5][30], 'DV');
+assert.ok(grouped.rows.some(row => row[22] === 'Ghost Bids (excluded from slot totals)'));
+assert.ok(grouped.rows.some(row => row[30] === 'GH'));
+assert.ok(!grouped.rows.some(row => row[20] === 'GH'));
+assert.match(grouped.rows[5][28].formula, /'A Round 6'!/);
+assert.match(grouped.rows[5][29].formula, /SUM\(X6:AC6\)/);
+assert.match(grouped.rows.find(row => row[30] === 'GH')[28].formula, /'A Round 6'!/);
 
 const missing = record('Area A', 'XX');
 missing.snapshot.assignment = null;
@@ -71,9 +94,11 @@ assert.equal(context.validationCellStyle(roleSheet,3,3,'Test'),4,'Developmental 
 assert.equal(context.validationCellStyle(roleSheet,4,0,208),28,'Ghost row highlight includes numeric columns');
 
 const files = context.validationWorkbookFiles(sheets, format);
-assert.equal(files.filter(f=>f.name.startsWith('xl/tables/')).length,16);
+assert.ok(files.every(file => !file.content.includes('width="undefined"')));
+assert.match(files.find(f => f.name === 'xl/workbook.xml').content, /name="A Round 5".*name="A Round 6"/);
+assert.equal(files.filter(f=>f.name.startsWith('xl/tables/')).length,20);
 assert.match(files.find(f=>f.name==='xl/workbook.xml').content, /name="Date Detail"[^>]*state="hidden"/);
-assert.match(files.find(f=>f.name==='xl/worksheets/sheet1.xml').content, /conditionalFormatting sqref="K6"/);
+assert.match(files.find(f=>f.name==='xl/worksheets/sheet1.xml').content, /conditionalFormatting sqref="M6"/);
 assert.match(files.find(f=>f.name==='xl/worksheets/sheet1.xml').content, /MOD\(/);
 assert.match(files.find(f => f.name === 'xl/workbook.xml').content, /fullCalcOnLoad="1"/);
 assert.match(files.find(f => f.name === 'xl/worksheets/sheet3.xml').content, /s="2"><v>46539<\/v>/, 'Excel dates must be numeric');
@@ -87,7 +112,7 @@ Object.assign(context, {
   supabaseState: { connected: true, authUserId: 'admin' }, hasIntakeAccess: () => true,
   showActionFeedback() {}, downloadBlob(filename) { downloaded = filename; },
   supabaseClient: () => ({ async rpc(name, args) {
-    if (name === 'read_bidding_roster') return { data: [{ profile_id: 'a', area_name: 'Area A' }, { profile_id: 'b', area_name: 'Area B' }] };
+    if (name === 'read_bidding_roster') return { data: [{ profile_id: 'a', initials: 'AA', area_name: 'Area A' }, { profile_id: 'b', initials: 'BB', area_name: 'Area B' }] };
     reads++;
     return { data: args.target_bidder_id === 'a' ? a : b };
   } }),
@@ -100,6 +125,15 @@ reads = 0;
 await context.downloadValidationXlsx(form);
 assert.equal(downloaded, 'zla-validation-area-a-2027.xlsx');
 assert.equal(reads, 1, 'Single-area export reads only that area');
+const roundSixBid = a.snapshot.leave.find(row => row.round_number === 6 && row.status === 'approved');
+const savedDates = roundSixBid.dates;
+roundSixBid.dates = [];
+downloaded = '';
+await context.downloadValidationXlsx(form);
+assert.equal(downloaded, '', 'An approved Round 6 bid without exact dates blocks the export');
+assert.match(status.textContent, /AA: an approved bid has no saved exact dates/);
+roundSixBid.dates = savedDates;
+
 
 // Area D GLs share a CWS line without occupying its canonical assignment.
 const glRecords = ['FX', 'SN'].map(initials => {
