@@ -16,7 +16,6 @@ assert.match(source, /new Set\(rawDateKeys\)\.size !== rawDateKeys\.length/)
 assert.match(source, /requested_items: requestedItems/)
 assert.match(source, /target_initials: person\.initials,[\s\S]*target_area_name: area,[\s\S]*manual_entry: true/)
 assert.match(source, /request\.supabaseSubmissionId = savedSubmission\.submission_id/)
-assert.match(source, /item\.supabaseSubmissionId = savedBatch\.submission_ids\[index\]/)
 assert.match(source, /if \(panel\) await runUiAction\("manual-submit", manualBidSubmit, "Submitting bid…", \(\) => submitManualBidEntry\(panel\)\)/)
 assert.match(source, /panel\.dataset\.manualBidSubmitting === "true"/)
 assert.match(source, /Supabase did not return the saved manual RDO submission/)
@@ -144,32 +143,102 @@ assert.throws(() => batchContext.prepareManualLeaveEntries(batchPanel, batchPers
 
 console.log('Manual intake persistence regression checks passed.')
 
-// A manual save must render the authoritative charges and grouping immediately.
-const submitManualLeave = source.match(/async function submitManualLeaveBid\(panel, person, area\) \{[\s\S]*?\n\}/)?.[0]
+// A confirmed write releases the form while the authoritative queue read is pending.
+const names = ['submitManualBidEntry', 'submitManualLeaveBid', 'saveSupabaseManualLeaveRequest', 'scheduleIntakeDecisionRefresh', 'refreshIdleIntakeDecisions']
+const functions = names.map(name => source.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))[0])
 const saveEvents = []
+let scheduledRefresh, finishRefresh, finishSave
+let saveResponse = { data: { submission_ids: ['saved'] } }
+const fields = {
+  '[data-manual-bid-type]': { value: 'Leave' },
+  '[data-manual-bid-area]': { value: 'Area A' },
+  '[data-manual-bid-submit]': { disabled: false },
+  '[data-manual-leave-round]': { value: '1' },
+  '[data-manual-leave-start]': { value: '2027-06-07' },
+  '[data-manual-leave-end]': { value: '2027-06-11' },
+  '[data-manual-leave-days]': { value: '5' },
+  '[data-manual-leave-notes]': { value: 'note' },
+}
+const savedPanel = {
+  isConnected: true,
+  dataset: { approvalRefreshDirty: 'true' },
+  querySelector: selector => fields[selector],
+}
 const savedLeaveContext = vm.createContext({
+  hasIntakeAccess: () => true,
+  manualBidPerson: () => ({ initials: 'ME' }),
   manualLeaveBatch: { key: '', entries: [] },
   manualLeaveBatchKey: () => 'bidder-round-one',
-  manualLeaveRangeValue: () => 'June 7–11',
-  manualLeaveDraftEntries: () => [{ range: 'June 7–11', notes: '' }],
-  prepareManualLeaveEntries: () => ({ request: { range: 'June 7–11' }, requests: [{ days: 5 }] }),
-  setManualBidStatus: () => {},
-  saveSupabaseManualLeaveRequest: async () => { saveEvents.push('save'); return { submission_ids: ['saved'] } },
-  refreshBiddingAfterIntakeDecision: async () => {
+  manualLeaveDraftEntries: () => [{ range: 'June 7–11', notes: 'note' }],
+  withLeaveReadCache: read => read(),
+  prepareManualLeaveEntries: () => ({
+    request: { range: 'June 7–11' },
+    requests: [{ startDateKey: '2027-06-07', endDateKey: '2027-06-11', round: 1, days: 5 }],
+  }),
+  setManualBidStatus: (_panel, message, status) => {
+    if (status) saveEvents.push(status);
+    if (status === 'success') assert.match(message, /saved to Supabase/);
+  },
+  BID_YEAR: 2027,
+  supabaseState: { authUserId: 'admin' },
+  currentUser: { initials: 'ADMIN', supabaseProfileId: 'admin' },
+  selectedBidYearErrorMessage: () => '',
+  rdoLineForInitials: () => null,
+  supabaseClient: () => ({
+    rpc: async (name, payload) => {
+      assert.equal(name, 'submit_leave_bid_batch');
+      assert.equal(payload.manual_entry, true);
+      assert.equal(payload.target_initials, 'ME');
+      saveEvents.push('save');
+      return new Promise(resolve => { finishSave = () => resolve(saveResponse); });
+    },
+  }),
+  setTimeout: callback => { scheduledRefresh = callback; },
+  clearTimeout: () => {},
+  hasActiveIntakeEditing: () => false,
+  refreshBiddingAfterIntakeDecision: async ({ expectedDecisionRevision }) => {
+    assert.equal(expectedDecisionRevision, 1);
     saveEvents.push('refresh');
+    await new Promise(resolve => { finishRefresh = resolve; });
     savedLeaveContext.intakeQueue = [{ days: 3, submissionBatchKey: 'saved-batch' }];
   },
   intakeQueue: [],
-  currentUser: { initials: 'ADMIN' },
-  logHistory: () => {}, queueBidSubmittedEmail: () => {},
+  logHistory: () => {},
+  renderManualLeaveBatch: () => {},
   renderApp: () => {
     saveEvents.push('render');
     assert.equal(savedLeaveContext.intakeQueue[0].days, 3);
     assert.equal(savedLeaveContext.intakeQueue[0].submissionBatchKey, 'saved-batch');
-    assert.equal(savedLeaveContext.intakeQueue.length, 1);
   },
 });
-vm.runInContext(submitManualLeave, savedLeaveContext);
-await savedLeaveContext.submitManualLeaveBid({ dataset: {}, querySelector: () => ({ value: '1' }) }, { initials: 'ME' }, 'Area A');
-assert.deepEqual(saveEvents, ['save', 'refresh', 'render']);
-console.log('PASS manual leave save reloads approved-RDO charges and batch metadata before rendering');
+vm.runInContext(`
+let intakeDecisionPending = false, intakeDecisionRevision = 0;
+let intakeDecisionRefreshTimer, intakeDecisionRefreshRunning = false;
+${functions.join('\n')}
+`, savedLeaveContext);
+const submission = savedLeaveContext.submitManualBidEntry(savedPanel);
+assert.equal(fields['[data-manual-bid-submit]'].disabled, true);
+finishSave();
+await submission;
+assert.deepEqual(saveEvents, ['save', 'success']);
+assert.equal(fields['[data-manual-bid-submit]'].disabled, false);
+assert.equal(fields['[data-manual-leave-start]'].value, '');
+assert.equal(fields['[data-manual-leave-notes]'].value, '');
+assert.equal(savedPanel.dataset.approvalRefreshDirty, undefined);
+assert.equal(savedLeaveContext.intakeQueue.length, 0, 'Do not display estimated charges');
+scheduledRefresh();
+assert.deepEqual(saveEvents, ['save', 'success', 'refresh']);
+finishRefresh();
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(saveEvents, ['save', 'success', 'refresh', 'render']);
+
+scheduledRefresh = undefined;
+saveResponse = { error: new Error('Save unavailable') };
+fields['[data-manual-leave-start]'].value = '2027-06-07';
+const failedSubmission = savedLeaveContext.submitManualBidEntry(savedPanel);
+finishSave();
+await failedSubmission;
+assert.deepEqual(saveEvents.slice(-2), ['save', 'error']);
+assert.equal(fields['[data-manual-leave-start]'].value, '2027-06-07');
+assert.equal(scheduledRefresh, undefined);
+console.log('PASS manual leave confirms the write before refreshing the queue and preserves failed drafts');

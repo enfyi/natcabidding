@@ -17,12 +17,13 @@ const context = vm.createContext({
   dateFromKey: key => new Date(`${key}T12:00:00Z`),
   dateKeyFromDate: date => date.toISOString().slice(0, 10),
   formatIndividualLeaveDates: keys => keys.join(', '), formatCalendarDate: key => key,
+  formatDateTime: date => date.toISOString(),
   bidTypeLabel: item => item.type, bidRound: item => item.round,
   bidRecipientEmail: () => 'me@example.com', isGlLeaveItem: () => false,
   queueNotificationEmail: (...args) => emails.push(args), BID_OFFICE_CONTACT: 'Contact intake',
 });
 vm.runInContext(['intakeItemRound', 'roundOneWeekKeysForDateKeys', 'groupedLeaveIntakeItems',
-  'alertItems', 'bidEmailDetail', 'queueBidSubmittedEmail'].map(fn).join('\n'), context);
+  'alertItems', 'bidEmailDetail', 'queueBidVerifiedEmail'].map(fn).join('\n'), context);
 const dates = ['07','08','09','10','11','14','15','16','17','18'];
 const rows = dates.map(day => ({ id: `day-${day}`, type: 'Leave', round: 1, area: 'Area A',
   initials: 'ME', status: 'Pending', days: 1, range: `2027-06-${day}`,
@@ -34,10 +35,6 @@ assert.equal(alerts[0].intakeItemId, 'leave-group-day-07');
 assert.match(alerts[0].detail, /Week starting 2027-06-07/);
 intake = false;
 assert.equal(context.alertItems().length, 2, 'Bidder notifications also group by week');
-context.queueBidSubmittedEmail(rows);
-assert.equal(emails.length, 1, 'One submission email for the batch');
-assert.match(emails[0][2], /2 leave bids/);
-assert.equal((emails[0][2].match(/1 bid week/g) || []).length, 2);
 rows[0].status = 'Approved';
 assert.equal(context.alertItems().length, 3, 'Partial approval remains a separate status');
 rows.forEach(row => { row.status = 'Denied'; });
@@ -55,6 +52,11 @@ context.intakeQueue = rows.slice(0, 10);
 context.intakeQueue.forEach(row => { row.status = 'Pending'; });
 const week = context.groupedLeaveIntakeItems()[0];
 context.updateConfirmedIntakeDecision(week, 'approved');
+context.queueBidVerifiedEmail(week);
+assert.equal(emails.length, 1, 'One approval email for the approved week');
+assert.equal(emails[0][4].kind, 'approved');
+assert.match(emails[0][2], /2027-06-07/);
+assert.doesNotMatch(emails[0][2], /2027-06-14/);
 assert.equal(alertRenders, 1, 'Notifications render immediately after confirmation');
 assert.equal(context.alertItems().length, 1, 'Approved week disappears before the database refresh');
 assert.ok(rows.slice(0, 5).every(row => row.status === 'Approved'));
@@ -79,7 +81,9 @@ const refresh = vm.createContext({
   leaveBids: [{ supabaseRequestId: 'removed' }, { id: 'local' }],
   intakeBidderSelection: { record: {}, generation: 1 }, calendarRenderRevision: 0,
   lastAlertDatabaseSnapshot: 'old', supabaseClient: () => client,
+  liveDataSnapshots: new Map(),
   readReferenceData: async (_, read) => read(),
+  loadLeaveRequestsWithWeeks: async () => { calls.push('leave queue'); return result([]); },
   loadPublishedLeaveSlots: async () => { calls.push('slots'); return fail ? { error: Error('offline') } : result([]); },
   loadRdoLines: async () => { calls.push('lines'); return result([]); },
   loadPublishedGlRdoAssignments: async () => { calls.push('gl'); return result([]); },
@@ -136,7 +140,11 @@ assert.equal(applied.length, 0, 'A previous session cannot overwrite the current
 assert.equal(state.loading, false);
 
 const buttons = [{ disabled: false }, { disabled: true }];
-const review = vm.createContext({ document: { querySelectorAll: () => buttons } });
+const review = vm.createContext({
+  document: { querySelectorAll: () => buttons },
+  intakeReviewItemById: () => ({ status: 'Pending' }),
+  intakeGroupReviewState: new Map(),
+});
 vm.runInContext('let intakeDecisionPending = false;\n' + fn('runIntakeDecision'), review);
 let release, decisions = 0;
 const gate = new Promise(resolve => { release = resolve; });
@@ -150,4 +158,4 @@ assert.equal(buttons[0].disabled, false);
 assert.equal(buttons[1].disabled, true, 'Previously disabled buttons stay disabled');
 await assert.rejects(review.runIntakeDecision(async () => { throw Error('failed'); }, 'week'));
 assert.equal(buttons[0].disabled, false, 'Failure releases the review controls');
-console.log('PASS week alerts, submission emails, partial decisions, targeted refresh, failure recovery and duplicate-click protection');
+console.log('PASS week alerts, approval emails, partial decisions, targeted refresh, failure recovery and duplicate-click protection');
