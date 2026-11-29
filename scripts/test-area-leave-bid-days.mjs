@@ -5,6 +5,7 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('../bidding.js', import.meta.url), 'utf8');
 const context = {
   intakeQueue: [],
+  cachedLeaveRead: (_key, read) => read(),
   currentUser: { initials: 'CP', area: 'A' },
   currentViewArea: () => 'A',
   currentRoundNumber: () => 4,
@@ -17,8 +18,8 @@ const context = {
   leaveItemBidAs: (item) => item.bidAs,
   leaveSlotBucketForBidAs: (role) => role === 'DEV' ? 'dev' : 'cpc',
   leaveBids: [
-    { initials: 'CP', area: 'A', bidAs: 'CPC', round: 4, status: 'Approved', days: 1, dateKeys: ['ordinary', 'holiday', 'in-lieu', 'rdo'] },
-    { initials: 'DV', area: 'A', bidAs: 'DEV', round: 5, status: 'Pending', days: 0, dateKeys: ['holiday', 'in-lieu'] },
+    { initials: 'CP', area: 'A', bidAs: 'CPC', round: 4, status: 'Approved', days: 3, dateKeys: ['ordinary', 'holiday', 'in-lieu', 'rdo'] },
+    { initials: 'DV', area: 'A', bidAs: 'DEV', round: 6, status: 'Pending', days: 0, dateKeys: ['holiday', 'in-lieu'] },
     { area: 'A', bidAs: 'CPC', round: 1, status: 'Pending', days: 1, dateKeys: ['ordinary'] },
     { area: 'A', bidAs: 'CPC', status: 'Cancelled', dateKeys: ['ordinary'] },
     { area: 'B', bidAs: 'CPC', status: 'Approved', dateKeys: ['ordinary'] },
@@ -36,7 +37,10 @@ for (const name of ['chargeableLeaveDateKeys', 'leaveSlotDateKeys', 'leaveCommit
 assert.equal(context.areaLeaveSlotUsedDays('A', 'cpc'), 4);
 assert.equal(context.areaLeaveSlotUsedDays('A', 'dev'), 2);
 assert.equal(context.areaLeaveSlotUsedDays('A', 'dev', [{ area: 'A', bidAs: 'DEV', dateKeys: ['holiday', 'rdo'] }]), 3);
-assert.equal(context.chargeableLeaveDateKeys(['ordinary', 'holiday', 'in-lieu', 'rdo'], 'CP', 4).length, 1, 'Personal allowance still excludes later-round holidays');
+for (const round of [4, 5, 6]) {
+  const expected = round === 6 ? ['ordinary'] : ['ordinary', 'holiday', 'in-lieu'];
+  assert.deepEqual(context.chargeableLeaveDateKeys(['ordinary', 'holiday', 'in-lieu', 'rdo'], 'CP', round), expected);
+}
 context.leaveBids[0].status = 'Cancelled';
 assert.equal(context.areaLeaveSlotUsedDays('A', 'cpc'), 1, 'Cancelling leave restores all its area days');
 context.intakeQueue.push(

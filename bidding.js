@@ -60,12 +60,12 @@ const DEFAULT_ROUND_RULES = {
     detail: "Pick individual dates, up to 5 days with two RDOs or 4 days with three RDOs. Dates do not need to be continuous. Prior holiday and in-lieu bids return to the allowance.",
   },
   5: {
-    label: "5 days",
-    detail: "Leave may include up to 5 charged days.",
+    label: "4 or 5 days",
+    detail: "Bid up to 5 charged days with two RDOs or 4 with three RDOs. Holiday and in-lieu bids use leave until Round 6.",
   },
   6: {
-    label: "5 days",
-    detail: "Leave may include up to 5 charged days.",
+    label: "4 or 5 days",
+    detail: "Bid up to 5 charged days with two RDOs or 4 with three RDOs. Round 5 holiday and in-lieu credits become available, and new holiday and in-lieu bids are credited immediately.",
   },
 };
 const MANUAL_AFTER_WINDOW_RULE = "After a BUE's personal window closes, intake or an administrator may enter the bid manually only while that same round remains open.";
@@ -4404,7 +4404,7 @@ function isRoundOneLeaveItem(item) {
 
 function chargeableLeaveDateKeys(keys, initials = currentUser.initials, round = currentRoundNumber()) {
   return keys.filter((key) =>
-    !isRdoDateForInitials(key, initials) && (round <= 4 || !isHolidayDate(key, initials))
+    !isRdoDateForInitials(key, initials) && (round <= 5 || !isHolidayDate(key, initials))
   );
 }
 
@@ -4692,8 +4692,7 @@ function leaveItemChargedDays(item) {
 
 function leaveHolidayDateSet(items) {
   return items.reduce((holidays, item) => {
-    const round = leaveRoundForItem(item);
-    chargeableLeaveDateKeys(leaveDateKeysForItem(item), item.initials || currentUser.initials, round).forEach((key) => {
+    leaveSlotDateKeys(leaveDateKeysForItem(item), item.initials || currentUser.initials).forEach((key) => {
       if (isHolidayDate(key, item.initials || currentUser.initials)) holidays.add(key);
     });
     return holidays;
