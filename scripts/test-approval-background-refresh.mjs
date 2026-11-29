@@ -65,6 +65,8 @@ const items = new Map(['first','second'].map(id => [id, { id, type: 'Leave', sta
 const approval = vm.createContext({
   withLeaveReadCache: read => read(),
   intakeLeaveBalance: () => ({ remainingHours: 8 }),
+  leaveRoundForItem: () => 1,
+  leaveApprovalOverAccrualAllowed: () => false,
   showActionFeedback() {}, intakeGroupReviewState: new Map(),
   document: { querySelectorAll: () => [] },
   intakeReviewItemById: id => items.get(id), activeOverrideId: null, activeDenialId: null,

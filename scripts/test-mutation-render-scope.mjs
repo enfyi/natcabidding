@@ -10,8 +10,12 @@ const context = {
   document: { querySelector: () => ({ dataset: { pagePanel: page } }) },
   BID_YEAR: 2027, calendarRenderRevision: 0, leaveReadCache: null,
   isMemberAppVisible: () => true, buildSeniority: () => [],
+  lateRoundSettingsAvailable: true, leaveOverAccrualSettingsAvailable: true,
+  calendarDisplaySettingsAvailable: true,
 };
-const stubs = ['syncBidYearControls', 'syncPilotControls', 'setText', 'renderPublicPage',
+const stubs = ['renderRoundAnnouncements', 'syncCalendarDisplayControls',
+  'syncLeaveOverAccrualControls', 'syncLateRoundControls',
+  'syncBidYearControls', 'syncPilotControls', 'setText', 'renderPublicPage',
   'renderCurrentUser', 'renderCalendars', 'updateSelectedLine', 'renderHelpSummary',
   'renderHelpPanel', 'renderAlerts', 'updateBidWindow', 'syncLeaveBuilderInputs',
   'renderLeaveRows', 'renderLeaveAllowanceSummary', 'renderLeaveBucketCards',

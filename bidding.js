@@ -3886,36 +3886,40 @@ async function submitManualLeaveBid(panel, person, area) {
     : manualLeaveDraftEntries(panel);
   let prepared;
   try {
-    prepared = prepareManualLeaveEntries(panel, person, area, entries);
+    prepared = withLeaveReadCache(() => prepareManualLeaveEntries(panel, person, area, entries));
   } catch (error) {
     setManualBidStatus(panel, error.message, "error");
     return;
   }
   const { request, requests } = prepared;
+  const userId = supabaseState.authUserId;
+  const year = BID_YEAR;
+  const draftFields = ["start", "end", "days", "notes"]
+    .map((name) => panel.querySelector(`[data-manual-leave-${name}]`))
+    .filter(Boolean)
+    .map((field) => [field, field.value]);
 
   try {
     setManualBidStatus(panel, `Saving ${person.initials}'s leave bid to Supabase...`);
-    const savedBatch = await saveSupabaseManualLeaveRequest(requests, person, area);
-    requests.forEach((item, index) => {
-      item.supabaseSubmissionId = savedBatch.submission_ids[index];
-    });
+    await saveSupabaseManualLeaveRequest(requests, person, area);
   } catch (error) {
     setManualBidStatus(panel, error.message || "The manual leave bid could not be saved. Try again.", "error");
     return;
   }
 
-  // Read the saved requests rather than displaying client estimates. The database
-  // applies the approved RDO and supplies the batch key used by week grouping.
-  await refreshBiddingAfterIntakeDecision();
-
-  delete panel.dataset.approvalRefreshDirty;
+  if (supabaseState.authUserId !== userId || BID_YEAR !== year) return;
+  // The queue uses the saved charges and batch grouping from Supabase.
+  intakeDecisionRevision += 1;
+  scheduleIntakeDecisionRefresh();
+  setManualBidStatus(panel, `${person.initials}'s leave bid was saved to Supabase. The intake queue will update shortly.`, "success");
   logHistory(area, "Manual leave bid entered", `${currentUser.initials} entered ${request.range} for ${person.initials}. Intake approval is required before leave slots are populated.`);
+  if (draftFields.every(([field, value]) => field.value === value)) {
+    for (const [field] of draftFields) field.value = "";
+    delete panel.dataset.approvalRefreshDirty;
+  }
   manualLeaveBatch = { key: "", entries: [] };
   if (panel.manualDatePicker) panel.manualDatePicker.dates.clear();
-  activeOverrideId = null;
-  activeDenialId = null;
-  renderApp();
-  setManualBidStatus(panel, `${person.initials}'s leave bid was saved to Supabase and added to the intake queue.`, "success");
+  renderManualLeaveBatch(panel);
 }
 
 async function submitManualBidEntry(panel) {
@@ -5918,7 +5922,7 @@ async function refreshIdleIntakeDecisions() {
     }
     renderApp();
   } catch (error) {
-    console.warn("Approval saved; background refresh unavailable:", error.message || error);
+    console.warn("Intake background refresh unavailable:", error.message || error);
   } finally {
     intakeDecisionRefreshRunning = false;
   }
