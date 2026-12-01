@@ -6154,6 +6154,38 @@ async function saveSupabaseApprovedLeaveEdit(item) {
   return true;
 }
 
+function assignedRdoLineForUnassign(item) {
+  if (!hasSystemAdminAccess() || item?.type !== "RDO Line" || item.status !== "Approved"
+    || item.ghostBid || !item.supabaseSubmissionId || !item.bidderId) return null;
+  return rdoLines.find(line => line.id && line.area === item.area && line.line === item.line
+    && line.status === "Taken" && line.assignedBidderId === item.bidderId) || null;
+}
+
+async function unassignApprovedRdoBid(id) {
+  const item = intakeReviewItemById(id);
+  const line = assignedRdoLineForUnassign(item);
+  if (!line) throw new Error("This RDO assignment has changed. Refresh the Intake Queue and try again.");
+
+  const client = supabaseClient();
+  if (!client || !supabaseState.connected) throw new Error("Connect to Supabase to unassign this RDO line.");
+  const year = BID_YEAR;
+  if (!window.confirm(`Unassign ${item.initials} from ${year} ${item.area}, RDO line ${line.line}?\n\nThe line will show Open for a bidding administrator to assign.`)) return;
+
+  const { error } = await client.rpc("admin_unassign_rdo_line", {
+    approved_submission_id: item.supabaseSubmissionId,
+    expected_line_id: line.id,
+    expected_bidder_id: item.bidderId,
+  });
+  if (error) {
+    if (isMissingSupabaseRoutine(error)) throw new Error("RDO unassign requires the latest Supabase migration.");
+    throw error;
+  }
+
+  await refreshBiddingAfterIntakeDecision();
+  renderApp();
+  showActionFeedback(`RDO line ${line.line} was unassigned and opened for admin reassignment.`, "success");
+}
+
 async function removeApprovedLeaveBid(id, { singleDate = false } = {}) {
   const item = intakeReviewItemById(id);
   if (!item || item.type !== "Leave" || item.status !== "Approved" || !hasIntakeAccess()) return;
@@ -8982,6 +9014,7 @@ function upsertRdoLinesFromDatabase(rows, areaById) {
       line: row.line_code,
       displayOrder: row.display_order,
       lineType: row.line_type,
+      assignedBidderId: row.assigned_bidder_id || null,
       cpc: row.assigned_initials || row.bidders?.initials || (row.assigned_bidder_id === currentUser?.supabaseProfileId ? currentUser.initials : ""),
       week: days.length === 7 ? days : Array.from({ length: 7 }, () => ""),
       group: row.fatigue_group || "",
@@ -18241,6 +18274,7 @@ function renderIntakeQueueWithCache() {
             <button class="primary-action small" type="button" data-intake-approve="${item.id}" ${item.type === "Leave" ? intakeLeaveApprovalAttributes(item) : ""}>${item.members ? (item.round === 1 ? "Approve week" : "Approve batch") : "Approve"}</button>
             <button class="secondary-action small danger" type="button" data-intake-deny="${item.id}">${item.members ? (item.round === 1 ? "Deny week" : "Deny batch") : "Deny"}</button>
           ` : ""}
+          ${item.type === "RDO Line" && item.status === "Approved" && assignedRdoLineForUnassign(item) ? `<button class="secondary-action small danger" type="button" data-intake-unassign-rdo="${item.id}">Unassign</button>` : ""}
           ${canReview && !item.members && ["Pending", "Approved"].includes(item.status) && (item.type !== "Leave" || intakeLeaveRoundIsOpen(item)) ? `<button class="secondary-action small" type="button" data-intake-edit="${item.id}">${item.status === "Pending" ? "Edit / Override" : item.type === "Leave" ? "Edit Dates" : "Admin Edit"}</button>` : ""}
           ${canReview && item.members && item.status === "Approved" && intakeLeaveRoundIsOpen(item) ? `<button class="secondary-action small" type="button" data-intake-manage-leave="${item.id}">Edit Dates</button>` : ""}
           ${canReview && item.type === "Leave" && item.status === "Approved" && intakeLeaveRoundIsOpen(item) ? `<button class="secondary-action small danger" type="button" data-intake-remove-leave="${item.id}" ${intakeLeaveRemovalPendingId ? "disabled" : ""}>${intakeLeaveRemovalPendingId === item.id ? "Removing…" : "Remove Bid"}</button>` : ""}
@@ -19671,6 +19705,12 @@ document.addEventListener("click", async (event) => {
   const intakeDeleteDate = event.target.closest("[data-intake-delete-date]");
   if (intakeDeleteDate) {
     await runUiAction("intake-edit", intakeDeleteDate, "Deleting date…", () => removeApprovedLeaveBid(intakeDeleteDate.dataset.intakeDeleteDate, { singleDate: true }));
+    return;
+  }
+
+  const intakeUnassignRdo = event.target.closest("[data-intake-unassign-rdo]");
+  if (intakeUnassignRdo) {
+    await runUiAction("intake-edit", intakeUnassignRdo, "Unassigning RDO line…", () => unassignApprovedRdoBid(intakeUnassignRdo.dataset.intakeUnassignRdo));
     return;
   }
 

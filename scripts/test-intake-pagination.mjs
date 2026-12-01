@@ -40,7 +40,7 @@ const context = vm.createContext({
     querySelector: selector => selector === '[data-intake-pagination]' ? controls[0] : null,
     querySelectorAll: selector => selector === '[data-intake-pagination]' ? controls : [],
   },
-  syncIntakeSearchControls() {}, hasIntakeAccess: () => true,
+  syncIntakeSearchControls() {}, hasIntakeAccess: () => true, hasSystemAdminAccess: () => false,
   groupedLeaveIntakeItems: () => context.intakeQueue,
   intakeDisplayStatus: item => item.status, intakeItemRound: item => item.round,
   intakeSearchText: item => item.initials.toLowerCase(),
@@ -56,7 +56,7 @@ const context = vm.createContext({
 });
 vm.runInContext([
   'intakeItemMatchesFilters', 'intakeSortTimestamp', 'compareIntakeItems', 'compareIntakeActionItems',
-  'paginateIntakeItems', 'renderIntakePagination', 'renderIntakeQueueWithCache',
+  'assignedRdoLineForUnassign', 'paginateIntakeItems', 'renderIntakePagination', 'renderIntakeQueueWithCache',
   'renderIntakeQueue', 'changeIntakePage',
 ].map(fn).join('\n'), context);
 const ids = () => [...target.innerHTML.matchAll(/data-intake-card="([^"]+)"/g)].map(match => match[1]);

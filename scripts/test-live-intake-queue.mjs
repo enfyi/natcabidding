@@ -59,7 +59,7 @@ const sorted = vm.createContext({
   intakeReviewItemById: () => null,
   intakeQueue: [older],
 });
-vm.runInContext(['intakeSortTimestamp', 'compareIntakeItems', 'compareIntakeActionItems', 'paginateIntakeItems', 'renderIntakeQueueWithCache'].map(fn).join('\n'), sorted);
+vm.runInContext(['intakeSortTimestamp', 'compareIntakeItems', 'compareIntakeActionItems', 'assignedRdoLineForUnassign', 'paginateIntakeItems', 'renderIntakeQueueWithCache'].map(fn).join('\n'), sorted);
 sorted.renderIntakeQueueWithCache();
 sorted.intakeQueue.push(newer);
 sorted.renderIntakeQueueWithCache();
@@ -92,4 +92,17 @@ sorted.intakeQueue = [{ ...older, status: 'Approved', approvedAt: '2026-10-05T20
 sorted.renderIntakeQueueWithCache();
 assert.ok(target.innerHTML.indexOf('data-intake-approve="new-pending"') < target.innerHTML.indexOf('data-intake-card="reviewed"'),
   'The actionable pending row stays first even with the default approval-time sort');
+const assigned = Object.assign(sorted.intakeQueue[0], {
+  area: 'Area A', line: '12', supabaseSubmissionId: 'approved-id', bidderId: 'bidder-id',
+});
+sorted.rdoLines = [{ id: 'line-id', area: assigned.area, line: assigned.line,
+  status: 'Taken', assignedBidderId: assigned.bidderId }];
+sorted.renderIntakeQueueWithCache();
+assert.doesNotMatch(target.innerHTML, /data-intake-unassign-rdo/, 'Intake staff cannot unassign a line');
+sorted.hasSystemAdminAccess = () => true;
+sorted.renderIntakeQueueWithCache();
+assert.match(target.innerHTML, /data-intake-unassign-rdo="reviewed"/, 'Admins can unassign the approved assignment');
+sorted.rdoLines[0].assignedBidderId = 'another-bidder';
+sorted.renderIntakeQueueWithCache();
+assert.doesNotMatch(target.innerHTML, /data-intake-unassign-rdo/, 'Stale queue rows cannot be unassigned');
 console.log('Live intake queue regression checks passed.');
