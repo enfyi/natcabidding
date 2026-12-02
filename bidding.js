@@ -6163,12 +6163,23 @@ function approvedLeaveSwapDate(item) {
   return dates.length === 1 ? dates[0] : "";
 }
 
+function approvedLeaveSwapCategory(item) {
+  if (item.bidRole === "CPC") return "CPC";
+  return ["R-DEV", "D-DEV", "DEV", "TMCIT"].includes(item.bidRole) ? "DEV" : "";
+}
+
+function approvedLeaveSwapPartners(first, second) {
+  const category = approvedLeaveSwapCategory(first);
+  return category && first.bidderId !== second.bidderId && first.area === second.area
+    && category === approvedLeaveSwapCategory(second);
+}
+
 function renderApprovedLeaveSwap(item) {
   if (!hasSystemAdminAccess() || !supabaseState.connected) return "";
   const date = approvedLeaveSwapDate(item);
   if (!date) return "";
   const candidates = intakeQueue
-    .filter(candidate => candidate.bidderId !== item.bidderId)
+    .filter(candidate => approvedLeaveSwapPartners(item, candidate))
     .map(candidate => ({ candidate, dateKey: approvedLeaveSwapDate(candidate) }))
     .filter(({ dateKey }) => dateKey && dateKey !== date)
     .sort((a, b) => a.candidate.name.localeCompare(b.candidate.name) || a.dateKey.localeCompare(b.dateKey));
@@ -6194,6 +6205,9 @@ async function swapApprovedLeaveDates(first, second) {
   if (!hasSystemAdminAccess() || !firstDate || !secondDate || firstDate === secondDate
     || first.bidderId === second.bidderId) {
     throw new Error("Choose approved dates from two different bidders.");
+  }
+  if (!approvedLeaveSwapPartners(first, second)) {
+    throw new Error("Choose two CPC bidders or two DEV bidders from the same area.");
   }
   const client = supabaseClient();
   if (!client || !supabaseState.connected) throw new Error("Connect to Supabase to swap approved leave.");
@@ -9357,6 +9371,7 @@ function supabaseLeaveRequestToIntakeItem(row, areaById = new Map()) {
     type: "Leave",
     ghostBid,
     area,
+    bidRole: bidder.bid_role,
     name: controllerName({
       firstName: bidder.first_name,
       lastName: bidder.last_name,
