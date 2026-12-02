@@ -164,6 +164,65 @@ try {
   await assert.rejects(() => db.query('select public.submit_leave_bid_batch(2027,$1::jsonb)', [ordinaryBid]),
     /at most two seven-day bid weeks/);
 
+  await db.exec(read('supabase/migrations/20261202200000_move_one_approved_leave_date.sql'));
+  await db.exec(`set test.uid='${id(902)}'; set test.email='admin-regression@example.test';`);
+  for (const [round, requestId, firstDay, middleDay, lastDay, destination] of [
+    [1, id(910), '2027-08-16', '2027-08-17', '2027-08-18', '2027-08-23'],
+    [4, id(911), '2027-09-13', '2027-09-14', '2027-09-15', '2027-09-20'],
+  ]) {
+    await db.query(`insert into leave_requests(id,bid_year_id,bidder_id,round_number,priority,status,requested_start_date,requested_end_date,charged_days)
+      values($1,$2,$3,$4,10,'approved',$5,$6,3)`, [requestId,year,id(903),round,firstDay,lastDay]);
+    await db.query(`insert into leave_request_dates(leave_request_id,leave_date)
+      select $1, unnest($2::date[])`, [requestId,[firstDay,middleDay,lastDay]]);
+    await db.query(`insert into intake_submissions(bid_year_id,area_id,bidder_id,round_number,leave_request_id,submission_type,status,payload)
+      values($1,$2,$3,$4,$5,'leave','approved','{"submittedBy":"AR"}')`, [year,area,id(903),round,requestId]);
+    await db.query(`insert into leave_slots(bid_year_id,area_id,slot_date,slot_group,slot_code,status,bidder_id,slot_initials,source_leave_request_id)
+      select $1,$2,unnest($3::date[]),'cpc','MOVE-TEST','approved',$4,'LR',$5`, [year,area,[firstDay,middleDay,lastDay],id(903),requestId]);
+    const readSlots = () => db.query(`select id,slot_date::text,status,source_leave_request_id,bidder_id from leave_slots
+      where bid_year_id=$1 and area_id=$2 and slot_date=any($3::date[]) and slot_code='MOVE-TEST' order by slot_date`,
+      [year,area,[firstDay,middleDay,lastDay,destination]]);
+    await db.query("delete from leave_slots where bid_year_id=$1 and area_id=$2 and slot_date=$3", [year,area,destination]);
+    const originalSlots = (await readSlots()).rows;
+    const before = (await db.query('select private.bidder_editor_snapshot($1,$2) data',[year,id(903)])).rows[0].data;
+    const move = (from, to) => db.query('select public.move_approved_leave_date($1,$2,$3) result',[requestId,from,to]);
+
+    await db.query("update bidders set role='controller' where id=$1", [id(901)]);
+    await assert.rejects(() => move(middleDay,destination), /access is required/);
+    await db.query("update bidders set role='intake' where id=$1", [id(901)]);
+    await assert.rejects(() => move(middleDay,destination), /current round/);
+    await db.query("update bidders set role='admin' where id=$1", [id(901)]);
+    const saturday = round === 1 ? '2027-08-21' : '2027-09-18';
+    await assert.rejects(() => move(middleDay,saturday), /bidder's RDO/);
+    await assert.rejects(() => move(middleDay,firstDay), /another pending or approved request/);
+    await assert.rejects(() => move(middleDay,destination), /No CPC leave slot is available/);
+    assert.deepEqual((await db.query('select private.bidder_editor_snapshot($1,$2) data',[year,id(903)])).rows[0].data,before);
+    assert.deepEqual((await readSlots()).rows,originalSlots);
+
+    await db.query(`insert into leave_slots(bid_year_id,area_id,slot_date,slot_group,slot_code,status)
+      values($1,$2,$3,'cpc','MOVE-TEST','open')`,[year,area,destination]);
+    await db.exec('set role authenticated');
+    assert.equal((await move(middleDay,destination)).rows[0].result.start_date, destination);
+    await db.exec('reset role');
+    await assert.rejects(() => move(middleDay,lastDay), /no longer on this approved bid/);
+    const [first, released, last, moved] = (await readSlots()).rows;
+    for (const [actual, original] of [[first,originalSlots[0]],[last,originalSlots[2]]]) {
+      assert.equal(actual.id, original.id);
+      assert.equal(actual.status, 'approved');
+      assert.equal(actual.bidder_id, id(903));
+      assert.notEqual(actual.source_leave_request_id, requestId);
+    }
+    assert.equal(released.status, 'open');
+    assert.equal(moved.source_leave_request_id, requestId);
+    const saved = (await db.query(`select request.requested_start_date::text as first, request.requested_end_date::text as last,
+      day.leave_date::text as day, request.charged_days, submission.payload->>'submittedBy' as submitter
+      from leave_requests request join leave_request_dates day on day.leave_request_id=request.id
+      join intake_submissions submission on submission.leave_request_id=request.id
+      where request.id=any($1::uuid[]) order by day.leave_date`, [[first.source_leave_request_id,last.source_leave_request_id,requestId]])).rows;
+    assert.deepEqual(saved, [firstDay,lastDay,destination].map(day => ({first:day,last:day,day,charged_days:1,submitter:'AR'})));
+    const history = (await queue()).rows[0].data.find(row=>row.id===requestId).leaveEditHistory;
+    assert.ok(history.some(edit=>edit.before.start_date===middleDay && edit.after.start_date===destination));
+  }
+  console.log('PASS single-day moves in Rounds 1 and 4 preserve sibling reservations, roll back on conflicts, and record exact history.');
   console.log('PASS admin Round 1 date moves through both editors, RDO and duplicate rejection, capacity override, and three saved week buckets.');
   console.log('PASS database history includes old direct edits and bidder-editor snapshots, preserves scope and rejects anonymous reads.');
   console.log('PASS database current-round restrictions: intake roles/schedules, pilot/live, rounds 1–6, admin cross-round saves and editor rollback.');
