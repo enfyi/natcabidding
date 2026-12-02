@@ -6154,6 +6154,81 @@ async function saveSupabaseApprovedLeaveEdit(item) {
   return true;
 }
 
+function approvedLeaveSwapDate(item) {
+  if (item?.type !== "Leave" || item.status !== "Approved" || !item.supabaseRequestId
+    || !item.bidderId || item.members) return "";
+  const dates = leaveDateKeysForItem(item);
+  return dates.length === 1 ? dates[0] : "";
+}
+
+function renderApprovedLeaveSwap(item) {
+  if (!hasSystemAdminAccess() || !supabaseState.connected) return "";
+  const date = approvedLeaveSwapDate(item);
+  if (!date) return "";
+  const candidates = intakeQueue
+    .filter(candidate => candidate.bidderId !== item.bidderId)
+    .map(candidate => ({ candidate, dateKey: approvedLeaveSwapDate(candidate) }))
+    .filter(({ dateKey }) => dateKey && dateKey !== date)
+    .sort((a, b) => a.candidate.name.localeCompare(b.candidate.name) || a.dateKey.localeCompare(b.dateKey));
+  if (!candidates.length) return "";
+
+  return `<details>
+    <summary>Swap Approved Leave Dates</summary>
+    <label>Other bidder and approved date
+      <select data-leave-swap-partner>
+        <option value="">Choose a bid</option>
+        ${candidates.map(({ candidate, dateKey }) => `<option value="${escapeHtml(candidate.id)}">${escapeHtml(
+          `${candidate.name} (${candidate.initials}) · ${candidate.area} · ${dateKey} · Round ${intakeItemRound(candidate)}`
+        )}</option>`).join("")}
+      </select>
+    </label>
+    <button class="secondary-action small" type="button" data-preview-leave-swap="${escapeHtml(item.id)}">Review swap</button>
+  </details>`;
+}
+
+async function swapApprovedLeaveDates(first, second) {
+  const firstDate = approvedLeaveSwapDate(first);
+  const secondDate = approvedLeaveSwapDate(second);
+  if (!hasSystemAdminAccess() || !firstDate || !secondDate || firstDate === secondDate
+    || first.bidderId === second.bidderId) {
+    throw new Error("Choose approved dates from two different bidders.");
+  }
+  const client = supabaseClient();
+  if (!client || !supabaseState.connected) throw new Error("Connect to Supabase to swap approved leave.");
+
+  const label = (item) => `${item.name} (${item.initials}) · ${item.area}`;
+  const firstDay = `${formatCalendarDate(firstDate)}, ${firstDate.slice(0, 4)}`;
+  const secondDay = `${formatCalendarDate(secondDate)}, ${secondDate.slice(0, 4)}`;
+  const roundOneNotice = [first, second].some(item => intakeItemRound(item) === 1)
+    ? `\n\n${roundOneAdminEditNotice}` : "";
+  if (!window.confirm(`Swap approved leave dates?\n\n${label(first)}\n${firstDay} → ${secondDay}\n\n${label(second)}\n${secondDay} → ${firstDay}${roundOneNotice}`)) return;
+
+  const { data: swapId, error } = await client.rpc("swap_approved_leave_dates", {
+    first_request_id: first.supabaseRequestId,
+    first_expected_date: firstDate,
+    second_request_id: second.supabaseRequestId,
+    second_expected_date: secondDate,
+  });
+  if (error) {
+    if (isMissingSupabaseRoutine(error)) throw new Error("Approved leave swaps require the latest Supabase migration.");
+    throw error;
+  }
+
+  for (const [item, oldDay, newDay] of [[first, firstDay, secondDay], [second, secondDay, firstDay]]) {
+    queueNotificationEmail(
+      bidRecipientEmail(item),
+      `Your ${BID_YEAR} approved leave date changed`,
+      `Your approved leave date changed from ${oldDay} to ${newDay}.\n\n${BID_OFFICE_CONTACT}`,
+      item.area,
+      { kind: "leave_swap", eventId: `${swapId}-${item.supabaseRequestId}`, initials: item.initials, area: item.area }
+    );
+  }
+  activeOverrideId = null;
+  await refreshBiddingAfterIntakeDecision();
+  renderApp();
+  showActionFeedback("Approved leave dates swapped.", "success");
+}
+
 function assignedRdoLineForUnassign(item) {
   if (!hasSystemAdminAccess() || item?.type !== "RDO Line" || item.status !== "Approved"
     || item.ghostBid || !item.supabaseSubmissionId || !item.bidderId) return null;
@@ -17183,6 +17258,7 @@ function renderOverrideEditor(item) {
       ${pending ? `<button class="primary-action" type="button" data-intake-approve="${item.id}">${approveLabel}</button>` : ""}
       ${pending ? `<button class="secondary-action danger" type="button" data-intake-deny="${item.id}">Deny</button>` : ""}
     </div>
+    ${renderApprovedLeaveSwap(item)}
   `;
 }
 
@@ -19681,6 +19757,20 @@ document.addEventListener("click", async (event) => {
     activeDenialId = null;
     renderIntakeQueue();
     focusIntakeEditor("override-panel");
+    return;
+  }
+
+  const leaveSwap = event.target.closest("[data-preview-leave-swap]");
+  if (leaveSwap) {
+    const partner = leaveSwap.closest("details")?.querySelector("[data-leave-swap-partner]");
+    if (!partner?.value) {
+      partner?.focus();
+      showActionFeedback("Choose the other bidder and approved date.", "error");
+      return;
+    }
+    const first = intakeReviewItemById(leaveSwap.dataset.previewLeaveSwap);
+    const second = intakeReviewItemById(partner.value);
+    await runUiAction("intake-edit", leaveSwap, "Reviewing swap…", () => swapApprovedLeaveDates(first, second));
     return;
   }
 
