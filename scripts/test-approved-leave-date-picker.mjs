@@ -14,7 +14,13 @@ const context = vm.createContext({
   Intl,
   Date,
 });
-for (const name of ['dateKey', 'dateFromKey', 'dateKeyFromDate', 'escapeHtml', 'datesInLeaveRange', 'formatLeaveRangeFromKeys', 'renderApprovedLeaveDatePicker', 'syncApprovedLeaveDatePicker']) vm.runInContext(extract(name), context);
+for (const name of ['dateKey', 'dateFromKey', 'dateKeyFromDate', 'escapeHtml', 'datesInLeaveRange', 'formatLeaveRangeFromKeys', 'renderApprovedLeaveDateMove', 'renderApprovedLeaveDatePicker', 'syncApprovedLeaveDatePicker']) vm.runInContext(extract(name), context);
+context.formatCalendarDate = key => key;
+const move = context.renderApprovedLeaveDateMove('saved-bid', ['2027-07-12', '2027-07-13', '2027-07-14']);
+assert.match(move, /data-leave-move-from/);
+assert.match(move, /<option value="2027-07-13">2027-07-13<\/option>/);
+assert.match(move, /data-leave-move-to/);
+assert.match(move, /data-save-leave-move="saved-bid"/);
 const html = context.renderApprovedLeaveDatePicker({ range: 'Jul 12 - 16, 2027' });
 assert.match(html, /type="date" value="2027-07-12"/);
 assert.match(html, /type="date" value="2027-07-16"/);

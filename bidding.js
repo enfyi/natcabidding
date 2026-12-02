@@ -5726,6 +5726,75 @@ function renderApprovedLeaveDatePicker(item) {
   </section>`;
 }
 
+function renderApprovedLeaveDateMove(requestId, keys) {
+  if (!requestId || !keys.length) return "";
+  return `<details data-approved-leave-move>
+    <summary>Move one date</summary>
+    <div class="approved-leave-date-fields">
+      <label>Approved date <select data-leave-move-from>
+        ${keys.map((key) => `<option value="${key}">${escapeHtml(formatCalendarDate(key))}</option>`).join("")}
+      </select></label>
+      <label>New date <input type="date" min="${BID_LEAVE_YEAR_START_KEY}" max="${BID_LEAVE_YEAR_END_KEY}" data-leave-move-to required /></label>
+    </div>
+    <button class="secondary-action" type="button" data-save-leave-move="${escapeHtml(requestId)}">Save date move</button>
+  </details>`;
+}
+
+async function saveApprovedLeaveDateMove(button) {
+  const panel = button.closest("[data-approved-leave-move]");
+  const from = panel.querySelector("[data-leave-move-from]").value;
+  const destination = panel.querySelector("[data-leave-move-to]");
+  const to = destination.value;
+  const requestId = button.dataset.saveLeaveMove;
+  const inBidderEditor = Boolean(button.closest("[data-bidder-editor-form]"));
+  const item = intakeQueue.find((entry) => entry.id === activeOverrideId && entry.supabaseRequestId === requestId);
+  const editorRow = inBidderEditor && bidderEditor.record?.snapshot.leave.find((row) => row.id === requestId);
+  const round = editorRow ? editorRow.round_number : item ? intakeItemRound(item) : null;
+
+  if (!round || !hasIntakeAccess() || !intakeLeaveRoundIsOpen({ round })) {
+    throw new Error("Reload the approved bid before moving the date.");
+  }
+  if (!destination.reportValidity()) return;
+  if (from === to) throw new Error("Choose a different replacement date.");
+  if (inBidderEditor && (bidderEditor.busy || JSON.stringify(bidderEditorDraft()) !== bidderEditor.initialDraft)) {
+    throw new Error("Save or discard the other bidder edits before moving a date.");
+  }
+  const initials = item?.initials || bidderEditor.person?.initials;
+  const roundOneNotice = round === 1 && (hasSystemAdminAccess() || currentUser?.role === "admin")
+    ? `\n\n${roundOneAdminEditNotice}` : "";
+  if (!window.confirm(`Move ${initials}'s approved leave from ${formatCalendarDate(from)} to ${formatCalendarDate(to)}?${roundOneNotice}`)) return;
+
+  const client = supabaseClient();
+  if (!client || !supabaseState.connected) throw new Error("Connect to Supabase to move the approved date.");
+  const override = item && document.querySelector("[data-override-editor] [data-override-capacity]")?.checked;
+  const bidderId = inBidderEditor ? bidderEditor.person.id : null;
+  if (inBidderEditor) bidderEditorSetBusy(true);
+  try {
+    const { error } = await client.rpc("move_approved_leave_date", {
+      request_id: requestId,
+      original_date: from,
+      destination_date: to,
+      capacity_override: Boolean(override),
+    });
+    if (error) {
+      if (isMissingSupabaseRoutine(error)) throw new Error("Moving one approved date requires the latest database migration.");
+      throw error;
+    }
+  } finally {
+    if (inBidderEditor) bidderEditorSetBusy(false);
+  }
+
+  activeOverrideId = null;
+  if (bidderId) await loadBidderEditor(bidderId);
+  try {
+    await refreshBiddingAfterIntakeDecision();
+    renderApp();
+    showActionFeedback("Approved leave date moved.", "success");
+  } catch {
+    showActionFeedback("Approved leave date moved. Refresh the page to see the updated bids.", "success");
+  }
+}
+
 function syncApprovedLeaveDatePicker(editor) {
   const start = editor?.querySelector("[data-override-start]");
   const end = editor?.querySelector("[data-override-end]");
@@ -17282,6 +17351,8 @@ function renderOverrideEditor(item) {
       ${pending ? `<button class="primary-action" type="button" data-intake-approve="${item.id}">${approveLabel}</button>` : ""}
       ${pending ? `<button class="secondary-action danger" type="button" data-intake-deny="${item.id}">Deny</button>` : ""}
     </div>
+    ${!pending && leaveDateKeysForItem(item).length > 1
+      ? renderApprovedLeaveDateMove(item.supabaseRequestId, leaveSlotDateKeys(leaveDateKeysForItem(item), item.initials)) : ""}
     ${renderApprovedLeaveSwap(item)}
   `;
 }
@@ -18735,7 +18806,10 @@ function renderBidderEditorForm() {
         <div class="bidder-editor-date-row"><div><strong>Priority ${row.priority}</strong> · ${escapeHtml(row.status)}<br><small>${row.charged_days} charged days currently</small></div>
           <label>Start date<input type="date" min="${BID_YEAR}-01-10" max="${BID_YEAR+1}-01-08" data-editor-start="${row.id}" value="${escapeHtml(row.requested_start_date || '')}" ${intakeLeaveRoundIsOpen({ round }) ? "" : "disabled"} /></label>
           <label>End date<input type="date" min="${BID_YEAR}-01-10" max="${BID_YEAR+1}-01-08" data-editor-end="${row.id}" value="${escapeHtml(row.requested_end_date || '')}" ${intakeLeaveRoundIsOpen({ round }) ? "" : "disabled"} /></label>
-        </div>`).join('') : '<p>No approved leave bids in this round.</p>'}</fieldset>`;
+        </div>
+        ${intakeLeaveRoundIsOpen({ round }) && row.dates?.length > 1
+          ? renderApprovedLeaveDateMove(row.id, row.dates.filter((day) => !day.is_rdo).map((day) => day.leave_date)) : ""}
+      `).join('') : '<p>No approved leave bids in this round.</p>'}</fieldset>`;
     }).join('')}
     <div data-editor-review aria-live="polite"></div>
     <div class="bidder-editor-actions"><button type="button" class="secondary-action" data-editor-check>1. Confirm &amp; check changes</button>
@@ -18859,7 +18933,7 @@ document.addEventListener('input', (event) => {
     ++bidderEditor.generation;
     clearTimeout(bidderEditorSearchTimer);
     bidderEditorSearchTimer = setTimeout(() => searchBidderEditor(event.target.value), 300);
-  } else if (event.target.closest('[data-bidder-editor-form]')) invalidateBidderEditor();
+  } else if (event.target.closest('[data-bidder-editor-form]') && !event.target.closest("[data-approved-leave-move]")) invalidateBidderEditor();
 });
 document.addEventListener('change', (event) => {
   if (event.target.matches('[data-editor-ghost-bidder]')) {
@@ -18873,7 +18947,7 @@ document.addEventListener('change', (event) => {
     if (label) label.textContent = category;
     if (verification) verification.checked = false;
     invalidateBidderEditor();
-  } else if (event.target.closest('[data-bidder-editor-form]')) invalidateBidderEditor();
+  } else if (event.target.closest('[data-bidder-editor-form]') && !event.target.closest("[data-approved-leave-move]")) invalidateBidderEditor();
 });
 document.addEventListener('click', async (event) => {
   const manualIntakeToggle = event.target.closest('[data-manual-intake-toggle]');
@@ -19806,6 +19880,12 @@ document.addEventListener("click", async (event) => {
     const first = intakeReviewItemById(leaveSwap.dataset.previewLeaveSwap);
     const second = intakeReviewItemById(partner.value);
     await runUiAction("intake-edit", leaveSwap, "Reviewing swap…", () => swapApprovedLeaveDates(first, second));
+    return;
+  }
+
+  const leaveMove = event.target.closest("[data-save-leave-move]");
+  if (leaveMove) {
+    await runUiAction("intake-edit", leaveMove, "Moving date…", () => saveApprovedLeaveDateMove(leaveMove));
     return;
   }
 
