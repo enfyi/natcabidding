@@ -5573,13 +5573,13 @@ function datesInLeaveRange(range) {
     return Number.isNaN(date.getTime()) ? [] : [dateKeyFromDate(date)];
   }
 
-  const [, startMonth, startDay, endMonthOptional, endDay, year] =
-    normalized.match(/^([A-Za-z]+)\s+(\d{1,2})\s+-\s+(?:([A-Za-z]+)\s+)?(\d{1,2}),\s+(\d{4})$/) || [];
+  const [, startMonth, startDay, startYear, endMonthOptional, endDay, year] =
+    normalized.match(/^([A-Za-z]+)\s+(\d{1,2})(?:,\s+(\d{4}))?\s+-\s+(?:([A-Za-z]+)\s+)?(\d{1,2}),\s+(\d{4})$/) || [];
 
   if (!startMonth || !startDay || !endDay || !year) return [];
 
   const endMonth = endMonthOptional || startMonth;
-  const start = new Date(`${startMonth} ${startDay}, ${year}`);
+  const start = new Date(`${startMonth} ${startDay}, ${startYear || year}`);
   const end = new Date(`${endMonth} ${endDay}, ${year}`);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return [];
 
@@ -5717,8 +5717,8 @@ function renderApprovedLeaveDatePicker(item) {
   return `<section class="approved-leave-date-picker" aria-label="Replacement leave dates">
     <p class="approved-leave-current">Currently approved: <strong>${escapeHtml(item.range)}</strong></p>
     <div class="approved-leave-date-fields">
-      <label>Start date <input type="date" value="${start}" min="${BID_YEAR}-01-01" max="${BID_YEAR}-12-31" data-override-start data-previous-date="${start}" required /></label>
-      <label>End date <input type="date" value="${end}" min="${BID_YEAR}-01-01" max="${BID_YEAR}-12-31" data-override-end required /></label>
+      <label>Start date <input type="date" value="${start}" min="${BID_LEAVE_YEAR_START_KEY}" max="${BID_LEAVE_YEAR_END_KEY}" data-override-start data-previous-date="${start}" required /></label>
+      <label>End date <input type="date" value="${end}" min="${BID_LEAVE_YEAR_START_KEY}" max="${BID_LEAVE_YEAR_END_KEY}" data-override-end required /></label>
     </div>
     <input type="hidden" value="${escapeHtml(item.range)}" data-override-range />
     <p class="approved-leave-preview" data-override-date-preview aria-live="polite">Choose replacement dates using the calendars.</p>
