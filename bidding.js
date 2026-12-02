@@ -5740,44 +5740,69 @@ function renderApprovedLeaveDateMove(requestId, keys) {
   </details>`;
 }
 
+function renderApprovedLeaveDateRemoval(requestId, keys) {
+  if (!requestId || !keys.length) return "";
+  return `<details data-approved-leave-remove>
+    <summary>Remove one date</summary>
+    <div class="approved-leave-date-fields">
+      <label>Date to remove <select data-leave-remove-date required>
+        <option value="">Choose an approved date</option>
+        ${keys.map((key) => `<option value="${escapeHtml(key)}">${escapeHtml(formatCalendarDate(key))}</option>`).join("")}
+      </select></label>
+    </div>
+    <button class="secondary-action danger" type="button" data-save-leave-date-removal="${escapeHtml(requestId)}">Remove selected date</button>
+  </details>`;
+}
+
 async function saveApprovedLeaveDateMove(button) {
   const panel = button.closest("[data-approved-leave-move]");
-  const from = panel.querySelector("[data-leave-move-from]").value;
   const destination = panel.querySelector("[data-leave-move-to]");
-  const to = destination.value;
-  const requestId = button.dataset.saveLeaveMove;
+  if (!destination.reportValidity()) return;
+  const from = panel.querySelector("[data-leave-move-from]").value;
+  if (from === destination.value) throw new Error("Choose a different replacement date.");
+  await saveApprovedLeaveDateChange(button, button.dataset.saveLeaveMove, from, destination.value);
+}
+
+async function removeApprovedLeaveDate(button) {
+  const select = button.closest("[data-approved-leave-remove]").querySelector("[data-leave-remove-date]");
+  if (!select.reportValidity()) return;
+  await saveApprovedLeaveDateChange(button, button.dataset.saveLeaveDateRemoval, select.value);
+}
+
+async function saveApprovedLeaveDateChange(button, requestId, from, to) {
+  const removing = to === undefined;
+  const action = removing ? "remove" : "move";
+  const result = removing ? "removed" : "moved";
   const inBidderEditor = Boolean(button.closest("[data-bidder-editor-form]"));
   const item = intakeQueue.find((entry) => entry.id === activeOverrideId && entry.supabaseRequestId === requestId);
   const editorRow = inBidderEditor && bidderEditor.record?.snapshot.leave.find((row) => row.id === requestId);
   const round = editorRow ? editorRow.round_number : item ? intakeItemRound(item) : null;
 
   if (!round || !hasIntakeAccess() || !intakeLeaveRoundIsOpen({ round })) {
-    throw new Error("Reload the approved bid before moving the date.");
+    throw new Error("Reload the approved bid before changing the date.");
   }
-  if (!destination.reportValidity()) return;
-  if (from === to) throw new Error("Choose a different replacement date.");
   if (inBidderEditor && (bidderEditor.busy || JSON.stringify(bidderEditorDraft()) !== bidderEditor.initialDraft)) {
-    throw new Error("Save or discard the other bidder edits before moving a date.");
+    throw new Error(`Save or discard the other bidder edits before you ${action} a date.`);
   }
   const initials = item?.initials || bidderEditor.person?.initials;
   const roundOneNotice = round === 1 && (hasSystemAdminAccess() || currentUser?.role === "admin")
     ? `\n\n${roundOneAdminEditNotice}` : "";
-  if (!window.confirm(`Move ${initials}'s approved leave from ${formatCalendarDate(from)} to ${formatCalendarDate(to)}?${roundOneNotice}`)) return;
+  const prompt = removing
+    ? `Remove ${initials}'s approved leave on ${formatCalendarDate(from)}? All other approved dates will stay booked.`
+    : `Move ${initials}'s approved leave from ${formatCalendarDate(from)} to ${formatCalendarDate(to)}?${roundOneNotice}`;
+  if (!window.confirm(prompt)) return;
 
   const client = supabaseClient();
-  if (!client || !supabaseState.connected) throw new Error("Connect to Supabase to move the approved date.");
+  if (!client || !supabaseState.connected) throw new Error(`Connect to Supabase to ${action} the approved date.`);
   const override = item && document.querySelector("[data-override-editor] [data-override-capacity]")?.checked;
   const bidderId = inBidderEditor ? bidderEditor.person.id : null;
   if (inBidderEditor) bidderEditorSetBusy(true);
   try {
-    const { error } = await client.rpc("move_approved_leave_date", {
-      request_id: requestId,
-      original_date: from,
-      destination_date: to,
-      capacity_override: Boolean(override),
-    });
+    const args = { request_id: requestId, original_date: from };
+    if (!removing) Object.assign(args, { destination_date: to, capacity_override: Boolean(override) });
+    const { error } = await client.rpc(removing ? "remove_approved_leave_date" : "move_approved_leave_date", args);
     if (error) {
-      if (isMissingSupabaseRoutine(error)) throw new Error("Moving one approved date requires the latest database migration.");
+      if (isMissingSupabaseRoutine(error)) throw new Error(`To ${action} one approved date, install the latest database migration.`);
       throw error;
     }
   } finally {
@@ -5789,9 +5814,9 @@ async function saveApprovedLeaveDateMove(button) {
   try {
     await refreshBiddingAfterIntakeDecision();
     renderApp();
-    showActionFeedback("Approved leave date moved.", "success");
+    showActionFeedback(`Approved leave date ${result}.`, "success");
   } catch {
-    showActionFeedback("Approved leave date moved. Refresh the page to see the updated bids.", "success");
+    showActionFeedback(`Approved leave date ${result}. Refresh the page to see the updated bids.`, "success");
   }
 }
 
@@ -6346,11 +6371,9 @@ async function unassignApprovedRdoBid(id) {
   showActionFeedback(`RDO line ${line.line} was unassigned and opened for admin reassignment.`, "success");
 }
 
-async function removeApprovedLeaveBid(id, { singleDate = false } = {}) {
+async function removeApprovedLeaveBid(id) {
   const item = intakeReviewItemById(id);
   if (!item || item.type !== "Leave" || item.status !== "Approved" || !hasIntakeAccess()) return;
-  // A date action must never expand into cancellation of a group or range.
-  if (singleDate && (item.members || leaveDateKeysForItem(item).length !== 1)) return;
   if (!intakeLeaveRoundIsOpen(item)) {
     const reviewNote = `Round ${intakeItemRound(item)} is closed. This bid can no longer be removed.`;
     item.reviewNote = reviewNote;
@@ -6375,9 +6398,7 @@ async function removeApprovedLeaveBid(id, { singleDate = false } = {}) {
   const description = item.members
     ? `${dateCount} selected ${dateCount === 1 ? "date" : "dates"}`
     : item.range;
-  if (!window.confirm(singleDate
-    ? `Delete ${formatCalendarDate(leaveDateKeysForItem(item)[0])} from ${item.initials}'s approved bid?\n\nOnly this date will be removed. Other dates on the bid will remain. The deleted date will remain in history and will no longer reserve leave capacity.`
-    : `Remove ${description} from ${item.initials}'s pre-approved leave slots?\n\n` +
+  if (!window.confirm(`Remove ${description} from ${item.initials}'s pre-approved leave slots?\n\n` +
     "The bid will be marked Cancelled and remain visible in history, but it will no longer reserve leave capacity."
   )) return;
 
@@ -6403,7 +6424,7 @@ async function removeApprovedLeaveBid(id, { singleDate = false } = {}) {
       "Approved leave bid removed",
       `${currentUser.initials} removed ${item.initials}'s ${description} from pre-approved leave slots. The cancelled bid remains in history.`
     );
-    showActionFeedback(singleDate ? "Approved leave date deleted. Other bid dates remain unchanged." : "Approved leave bid removed.", "success");
+    showActionFeedback("Approved leave bid removed.", "success");
     intakeLeaveRemovalPendingId = null;
     if (item.members) intakeGroupReviewState.delete(item.id);
     activeOverrideId = null;
@@ -17347,10 +17368,11 @@ function renderOverrideEditor(item) {
     </label>`}
     <div class="button-row">
       <button class="secondary-action" type="button" data-intake-save-override="${item.id}">${pending ? "Save Override" : "Replace Approved Dates"}</button>
-      ${item.status === "Approved" && hasIntakeAccess() && intakeLeaveRoundIsOpen(item) && !item.members && leaveDateKeysForItem(item).length === 1 ? `<button class="secondary-action danger" type="button" data-intake-delete-date="${item.id}" ${intakeLeaveRemovalPendingId ? "disabled" : ""}>Delete Date</button>` : ""}
       ${pending ? `<button class="primary-action" type="button" data-intake-approve="${item.id}">${approveLabel}</button>` : ""}
       ${pending ? `<button class="secondary-action danger" type="button" data-intake-deny="${item.id}">Deny</button>` : ""}
     </div>
+    ${item.status === "Approved" && hasIntakeAccess() && intakeLeaveRoundIsOpen(item)
+      ? renderApprovedLeaveDateRemoval(item.supabaseRequestId, leaveDateKeysForItem(item)) : ""}
     ${!pending && leaveDateKeysForItem(item).length > 1
       ? renderApprovedLeaveDateMove(item.supabaseRequestId, leaveSlotDateKeys(leaveDateKeysForItem(item), item.initials)) : ""}
     ${renderApprovedLeaveSwap(item)}
@@ -18804,13 +18826,15 @@ function renderBidderEditorForm() {
       <input type="checkbox" data-editor-gl-line-type-verification />
       I verified this GL is bidding as <span data-editor-gl-line-type-label>${glLineCategory}</span>. All GL rules still apply.
     </label>` : ''}</fieldset>
-    ${[1,2,3,4,5].map(round => {
+    ${[1,2,3,4,5,6].map(round => {
       const rows = snapshot.leave.filter(row => row.round_number === round && row.status === 'approved');
       return `<fieldset><legend>Round ${round} · ${rows.length} leave bid${rows.length === 1 ? '' : 's'}</legend>${intakeLeaveRoundIsOpen({ round }) ? "" : "<p>Only an administrator can change dates outside the current round.</p>"}${rows.length ? rows.map(row => `
         <div class="bidder-editor-date-row"><div><strong>Priority ${row.priority}</strong> · ${escapeHtml(row.status)}<br><small>${row.charged_days} charged days currently</small></div>
           <label>Start date<input type="date" min="${BID_YEAR}-01-10" max="${BID_YEAR+1}-01-08" data-editor-start="${row.id}" value="${escapeHtml(row.requested_start_date || '')}" ${intakeLeaveRoundIsOpen({ round }) ? "" : "disabled"} /></label>
           <label>End date<input type="date" min="${BID_YEAR}-01-10" max="${BID_YEAR+1}-01-08" data-editor-end="${row.id}" value="${escapeHtml(row.requested_end_date || '')}" ${intakeLeaveRoundIsOpen({ round }) ? "" : "disabled"} /></label>
         </div>
+        ${intakeLeaveRoundIsOpen({ round })
+          ? renderApprovedLeaveDateRemoval(row.id, (row.dates || []).map((day) => day.leave_date).sort()) : ""}
         ${intakeLeaveRoundIsOpen({ round }) && row.dates?.length > 1
           ? renderApprovedLeaveDateMove(row.id, row.dates.filter((day) => !day.is_rdo).map((day) => day.leave_date)) : ""}
       `).join('') : '<p>No approved leave bids in this round.</p>'}</fieldset>`;
@@ -18937,7 +18961,7 @@ document.addEventListener('input', (event) => {
     ++bidderEditor.generation;
     clearTimeout(bidderEditorSearchTimer);
     bidderEditorSearchTimer = setTimeout(() => searchBidderEditor(event.target.value), 300);
-  } else if (event.target.closest('[data-bidder-editor-form]') && !event.target.closest("[data-approved-leave-move]")) invalidateBidderEditor();
+  } else if (event.target.closest('[data-bidder-editor-form]') && !event.target.closest("[data-approved-leave-move], [data-approved-leave-remove]")) invalidateBidderEditor();
 });
 document.addEventListener('change', (event) => {
   if (event.target.matches('[data-editor-ghost-bidder]')) {
@@ -18951,7 +18975,7 @@ document.addEventListener('change', (event) => {
     if (label) label.textContent = category;
     if (verification) verification.checked = false;
     invalidateBidderEditor();
-  } else if (event.target.closest('[data-bidder-editor-form]') && !event.target.closest("[data-approved-leave-move]")) invalidateBidderEditor();
+  } else if (event.target.closest('[data-bidder-editor-form]') && !event.target.closest("[data-approved-leave-move], [data-approved-leave-remove]")) invalidateBidderEditor();
 });
 document.addEventListener('click', async (event) => {
   const manualIntakeToggle = event.target.closest('[data-manual-intake-toggle]');
@@ -19911,9 +19935,9 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
-  const intakeDeleteDate = event.target.closest("[data-intake-delete-date]");
-  if (intakeDeleteDate) {
-    await runUiAction("intake-edit", intakeDeleteDate, "Deleting date…", () => removeApprovedLeaveBid(intakeDeleteDate.dataset.intakeDeleteDate, { singleDate: true }));
+  const leaveDateRemoval = event.target.closest("[data-save-leave-date-removal]");
+  if (leaveDateRemoval) {
+    await runUiAction("intake-edit", leaveDateRemoval, "Removing date…", () => removeApprovedLeaveDate(leaveDateRemoval));
     return;
   }
 
