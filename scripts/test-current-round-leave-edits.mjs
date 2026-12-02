@@ -114,6 +114,57 @@ try {
   await db.exec("set test.uid=''");
   assert.deepEqual((await queue()).rows[0].data,[],'Anonymous callers cannot read history');
   await assert.rejects(()=>db.query('select public.read_leave_intake_queue_with_weeks(2027)'),/Authentication required/);
+  await db.exec(read('supabase/migrations/20261202181500_admin_round_one_leave_date_changes.sql'));
+  await db.exec(`set test.uid='${id(902)}';
+    update bidders set role='admin',area_id='${area}' where id='${id(901)}';
+    update bid_windows set closes_at=now()-interval '1 minute' where round_number=2;
+    update leave_requests set round_number=1 where id='${id(905)}';
+    insert into rdo_line_days(rdo_line_id,weekday,shift_code) values ('${id(920)}',6,'RDO');
+    insert into leave_requests(id,bid_year_id,bidder_id,round_number,priority,status,requested_start_date,requested_end_date,charged_days) values
+      ('${id(907)}','${year}','${id(903)}',1,2,'approved','2027-06-07','2027-06-07',1),
+      ('${id(908)}','${year}','${id(903)}',1,3,'approved','2027-06-21','2027-06-21',1);
+    insert into leave_request_dates(leave_request_id,leave_date,charged) values
+      ('${id(907)}','2027-06-07',true),('${id(908)}','2027-06-21',true);
+    insert into leave_slots(bid_year_id,area_id,slot_date,slot_group,slot_code,status) values
+      ('${year}','${area}','2027-06-07','cpc','ADMIN-EDIT-TEST','open'),
+      ('${year}','${area}','2027-06-21','cpc','ADMIN-EDIT-TEST','open'),
+      ('${year}','${area}','2027-08-02','cpc','ADMIN-EDIT-TEST','open');
+    delete from leave_slots where bid_year_id='${year}' and area_id='${area}' and slot_date='2027-07-12';`);
+  const replace = (date, override = false) =>
+    db.query('select public.replace_approved_leave_request_dates($1,$2,$2,$3) as result', [id(905),date,override]);
+  await assert.rejects(() => replace('2027-06-12', true), /bidder's RDO/);
+  await assert.rejects(() => replace('2027-07-05', true), /another pending or approved request/);
+  await assert.rejects(() => replace('2027-07-12'), /No CPC leave slot is available/);
+  assert.equal((await replace('2027-08-02')).rows[0].result.start_date, '2027-08-02');
+
+  // Save through the complete bidder editor and verify it sees the original dates.
+  const savedSnapshot = (await db.query('select private.bidder_editor_snapshot($1,$2) as data',[year,id(903)])).rows[0].data;
+  const saveRoundOne = date => {
+    const draft = structuredClone(unchanged);
+    draft.leave = savedSnapshot.leave.map(row => ({
+      id: row.id,
+      start_date: row.id === id(905) ? date : row.requested_start_date,
+      end_date: row.id === id(905) ? date : row.requested_end_date,
+    }));
+    return db.query('select private.save_bidder_editor(2027,$1,$2,$3) as result',[id(903),savedSnapshot,draft]);
+  };
+  await assert.rejects(() => saveRoundOne('2027-06-12'), /bidder's RDO/);
+  await db.query("insert into leave_slots(bid_year_id,area_id,slot_date,slot_group,slot_code,status) values ($1,$2,'2027-08-09','cpc','ADMIN-EDIT-TEST','open')",[year,area]);
+  assert.equal((await saveRoundOne('2027-08-09')).rows[0].result.saved, true);
+  assert.equal((await replace('2027-07-12', true)).rows[0].result.capacity_override_used, true);
+  const bucketCount = (await db.query(`select count(distinct bucket.bucket_start_date)::int as total
+    from leave_request_week_buckets bucket join leave_requests request on request.id=bucket.leave_request_id
+    where request.bidder_id=$1 and request.round_number=1`,[id(903)])).rows[0].total;
+  assert.equal(bucketCount, 3);
+  await db.exec(`update bid_year_settings set enforce_bid_windows=false,test_bid_round=1 where bid_year_id='${year}';
+    set test.uid='${id(904)}'; set test.email='leave-regression@example.test';
+    insert into leave_slots(bid_year_id,area_id,slot_date,slot_group,slot_code,status)
+      values ('${year}','${area}','2027-08-10','cpc','ADMIN-EDIT-TEST','open');`);
+  const ordinaryBid = JSON.stringify([{ start_date: '2027-08-10', end_date: '2027-08-10', round: 1, rdo_line_code: 'TEST-RDO' }]);
+  await assert.rejects(() => db.query('select public.submit_leave_bid_batch(2027,$1::jsonb)', [ordinaryBid]),
+    /at most two seven-day bid weeks/);
+
+  console.log('PASS admin Round 1 date moves through both editors, RDO and duplicate rejection, capacity override, and three saved week buckets.');
   console.log('PASS database history includes old direct edits and bidder-editor snapshots, preserves scope and rejects anonymous reads.');
   console.log('PASS database current-round restrictions: intake roles/schedules, pilot/live, rounds 1–6, admin cross-round saves and editor rollback.');
 } finally { await db.close(); }

@@ -6122,6 +6122,8 @@ async function denyIntakeItem(id) {
   setPage("intake");
 }
 
+const roundOneAdminEditNotice = "This admin edit bypasses the Round 1 two-week restriction.";
+
 async function saveSupabaseApprovedLeaveEdit(item) {
   if (!intakeLeaveRoundIsOpen(item)) throw new Error(`Round ${intakeItemRound(item)} is closed. Approved leave dates can no longer be edited.`);
   const client = supabaseClient();
@@ -6353,6 +6355,13 @@ async function saveIntakeOverride(id) {
     showActionFeedback(item.reviewNote, "error");
     renderIntakeQueue();
     return;
+  }
+
+  if (item.type === "Leave" && item.status === "Approved" && intakeItemRound(item) === 1
+    && (hasSystemAdminAccess() || currentUser?.role === "admin")) {
+    const replacementRange = document.querySelector("[data-override-editor] [data-override-range]")?.value;
+    if (replacementRange && replacementRange !== item.range
+      && !window.confirm(`${roundOneAdminEditNotice} Apply the replacement dates?`)) return;
   }
 
   const original = item.summary;
@@ -18670,6 +18679,13 @@ async function processBidderEditor(validateOnly) {
   if (validateOnly) {
     if (!window.confirm(`Are you sure you want to make these changes to ${bidderEditor.person.first_name} ${bidderEditor.person.last_name} (${bidderEditor.person.initials || bidderEditor.person.area})? The next step checks your changes; nothing is saved yet.`)) return;
   } else if (bidderEditor.validated !== serialized) { invalidateBidderEditor(); return; }
+  if (!validateOnly && (hasSystemAdminAccess() || currentUser?.role === "admin")) {
+    const changedRoundOne = bidderEditor.record.snapshot.leave.some((row, index) =>
+      Number(row.round_number) === 1 && row.status === "approved"
+      && (row.requested_start_date !== draft.leave[index].start_date
+        || row.requested_end_date !== draft.leave[index].end_date));
+    if (changedRoundOne && !window.confirm(`${roundOneAdminEditNotice} Apply the replacement dates?`)) return;
+  }
   bidderEditor.validated = '';
   bidderEditorSetBusy(true);
   bidderEditorStatus(validateOnly ? 'Checking bidding rules and availability…' : 'Rechecking and saving changes…');
