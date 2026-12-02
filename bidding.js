@@ -17498,11 +17498,15 @@ function rdoBidChangeDifferences(original, requested) {
 }
 
 function renderIntakeLeaveEditHistory(item) {
-  const edits = (item?.members || [item]).flatMap((member) => member?.leaveEditHistory || []);
+  const edits = (item?.members || [item]).flatMap((member) =>
+    (member?.leaveEditHistory || []).map((edit) => ({ edit, requestId: member.id }))
+  );
   const seen = new Set();
-  return edits.sort((a, b) => String(b.editedAt || "").localeCompare(String(a.editedAt || ""))).map((edit) => {
-    if (edit.id && seen.has(edit.id)) return "";
-    if (edit.id) seen.add(edit.id);
+  return edits.sort((a, b) => String(b.edit.editedAt || "").localeCompare(String(a.edit.editedAt || ""))).map(({ edit, requestId }) => {
+    // A single bidder save shares one audit event across multiple leave requests.
+    const key = JSON.stringify([edit.id, requestId]);
+    if (edit.id && seen.has(key)) return "";
+    if (edit.id) seen.add(key);
     const before = edit.before || {};
     const after = edit.after || {};
     if (before.start_date === after.start_date && before.end_date === after.end_date) return "";
