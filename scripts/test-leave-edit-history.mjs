@@ -10,15 +10,27 @@ const context = vm.createContext({
   pilotState: {database: true, enabled: true}, pilotOpenRounds: [1, 2],
   ZLA_AREAS: ['A'], roundWindows: round => round === 2 ? [{start: new Date(0), end: new Date('2099-01-01')}] : [],
 });
-vm.runInContext(['intakeItemRound', 'intakeLeaveRoundIsOpen', 'renderIntakeLeaveEditHistory', 'renderIntakeAdminEditHistory', 'renderIntakeChangeHistory'].map(extract).join('\n'), context);
+vm.runInContext(['intakeItemRound', 'intakeLeaveRoundIsOpen', 'renderIntakeLeaveEditHistory', 'renderIntakeAdminEditHistory', 'renderIntakeCancellationHistory', 'renderIntakeChangeHistory'].map(extract).join('\n'), context);
 context.edit = {id: 'one', before: {start_date: '2027-06-01', end_date: '2027-06-02'}, after: {start_date: '2027-06-03', end_date: '2027-06-04'}, editedBy: '<AB>', editedAt: '2026-10-20T12:00:00Z'};
-context.item = {type: 'Leave', round: 2, members: [{leaveEditHistory: [context.edit]}, {leaveEditHistory: [context.edit]}]};
+const members = Array.from({length: 5}, (_, index) => {
+  const before = `2027-04-${19 + index}`;
+  const after = `2027-04-${26 + index}`;
+  return {
+    id: `request-${index}`,
+    leaveEditHistory: [{...context.edit, before: {start_date: before, end_date: before}, after: {start_date: after, end_date: after}}],
+  };
+});
+context.item = {type: 'Leave', round: 2, members: [{id: 'range-request', leaveEditHistory: [context.edit]}, ...members, members[0]]};
 const markup = vm.runInContext('renderIntakeChangeHistory(item)', context);
 assert.match(markup, /Leave date edit · Round 2/);
 assert.match(markup, /Before:<\/b> 2027-06-01 – 2027-06-02/);
 assert.match(markup, /After:<\/b> 2027-06-03 – 2027-06-04/);
 assert.match(markup, /&lt;AB&gt; · 2026-10-20/);
-assert.equal((markup.match(/Leave date edit/g) || []).length, 1);
+for (const {leaveEditHistory: [edit]} of members) {
+  assert.ok(markup.includes(`Before:</b> ${edit.before.start_date} – ${edit.before.end_date}`));
+  assert.ok(markup.includes(`After:</b> ${edit.after.start_date} – ${edit.after.end_date}`));
+}
+assert.equal((markup.match(/Leave date edit/g) || []).length, 6);
 context.item = {type: 'Leave', round: 1, leaveEditHistory: [{...context.edit, after: context.edit.before}]};
 assert.equal(vm.runInContext('renderIntakeChangeHistory(item)', context), '');
 for (const pilot of [true, false]) {
