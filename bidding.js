@@ -17589,13 +17589,17 @@ function renderIntakeLeaveEditHistory(item) {
   );
   const seen = new Set();
   return edits.sort((a, b) => String(b.edit.editedAt || "").localeCompare(String(a.edit.editedAt || ""))).map(({ edit, requestId }) => {
-    // A single bidder save shares one audit event across multiple leave requests.
-    const key = JSON.stringify([edit.id, requestId]);
-    if (edit.id && seen.has(key)) return "";
-    if (edit.id) seen.add(key);
     const before = edit.before || {};
     const after = edit.after || {};
     if (before.start_date === after.start_date && before.end_date === after.end_date) return "";
+    // The bidder save can log the same request change in both the request audit
+    // and the bidder snapshot, with different IDs but the same transaction time.
+    const key = edit.editedAt ? JSON.stringify([
+      requestId, edit.editedAt, edit.editedBy,
+      before.start_date, before.end_date, after.start_date, after.end_date,
+    ]) : edit.id && JSON.stringify([requestId, edit.id]);
+    if (key && seen.has(key)) return "";
+    if (key) seen.add(key);
     const range = (value) => formatLeaveRangeFromKeys(datesBetweenKeys(value.start_date, value.end_date));
     return `<div class="intake-change-history">
       <strong>Leave date edit · Round ${escapeHtml(intakeItemRound(item))}</strong>
