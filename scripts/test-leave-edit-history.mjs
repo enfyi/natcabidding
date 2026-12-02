@@ -31,6 +31,21 @@ for (const {leaveEditHistory: [edit]} of members) {
   assert.ok(markup.includes(`After:</b> ${edit.after.start_date} – ${edit.after.end_date}`));
 }
 assert.equal((markup.match(/Leave date edit/g) || []).length, 6);
+const hnMembers = Array.from({length: 3}, (_, index) => {
+  const before = `2027-07-${20 + index}`;
+  const after = `2027-08-0${3 + index}`;
+  const edit = {...context.edit, before: {start_date: before, end_date: before}, after: {start_date: after, end_date: after}};
+  return {id: `hn-request-${index}`, leaveEditHistory: [edit, {...edit, id: `request-audit-${index}`}]};
+});
+context.item = {type: 'Leave', round: 2, members: hnMembers};
+const hnMarkup = vm.runInContext('renderIntakeChangeHistory(item)', context);
+assert.equal((hnMarkup.match(/Leave date edit/g) || []).length, 3);
+for (const {leaveEditHistory: [edit]} of hnMembers) {
+  assert.equal(hnMarkup.split(`Before:</b> ${edit.before.start_date}`).length, 2);
+  assert.equal(hnMarkup.split(`After:</b> ${edit.after.start_date}`).length, 2);
+}
+hnMembers[0].leaveEditHistory.push({...hnMembers[0].leaveEditHistory[0], id: 'later-save', editedAt: '2026-10-21T12:00:00Z'});
+assert.equal((vm.runInContext('renderIntakeChangeHistory(item)', context).match(/Leave date edit/g) || []).length, 4);
 context.item = {type: 'Leave', round: 1, leaveEditHistory: [{...context.edit, after: context.edit.before}]};
 assert.equal(vm.runInContext('renderIntakeChangeHistory(item)', context), '');
 for (const pilot of [true, false]) {
