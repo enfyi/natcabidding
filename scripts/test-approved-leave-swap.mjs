@@ -12,7 +12,7 @@ create function auth.jwt() returns jsonb language sql as $$select jsonb_build_ob
 for (const file of ['schema.sql','seed.sql','ghost_bidding.sql','transactional_bidding.sql','high_priority_bidding_fixes.sql','rdo_line_eligibility.sql','leave_submission_preflight.sql','resolve_bidding_sql_conflicts.sql','holiday_leave_round_rules.sql','member_leave_request_management.sql','member_leave_request_replacement.sql','reject_unchanged_leave_rebid.sql','admin_leave_request_edit.sql','admin_bidder_editor.sql','round_one_flexible_week_buckets.sql','round_two_three_rdo_limits.sql','round_four_holiday_allowances.sql','bid_line_import.sql','rls_area_policies.sql','active_bid_year.sql','tmu_calendar_display.sql']) {
   await db.exec(read('database/' + file).replaceAll(/create extension if not exists pgcrypto[^;]*;/g, ''));
 }
-for (const file of ['20261020193700_leave_date_history_and_current_round_access.sql','20261020210758_self_contained_leave_date_reviewer_access.sql','20261105155512_configurable_leave_over_accrual.sql','20261105160001_leave_approval_over_accrual_policy.sql','20261202120000_swap_approved_leave_dates.sql','20261202190000_restrict_approved_leave_swap_eligibility.sql']) {
+for (const file of ['20261020193700_leave_date_history_and_current_round_access.sql','20261020210758_self_contained_leave_date_reviewer_access.sql','20261105155512_configurable_leave_over_accrual.sql','20261105160001_leave_approval_over_accrual_policy.sql','20261202120000_swap_approved_leave_dates.sql','20261202190000_restrict_approved_leave_swap_eligibility.sql','20261206120000_allow_tmu_tmc_leave_swaps.sql']) {
   await db.exec(read('supabase/migrations/' + file));
 }
 const first = async (sql, args) => (await db.query(sql, args)).rows[0];
@@ -55,7 +55,7 @@ await db.exec('reset role');
 for (const bidRole of ['D-DEV', 'GL', 'TMC']) {
   await db.query('update bidders set area_id=$2, bid_role=$3 where id=$1', [b.id, area, bidRole]);
   await db.exec('set role authenticated');
-  await assert.rejects(swap(), /two CPC bidders or two DEV bidders/);
+  await assert.rejects(swap(), /same area and category/);
   await db.exec('reset role');
 }
 await db.query("update bidders set bid_role='CPC' where id=$1", [b.id]);
@@ -86,5 +86,12 @@ const devSwap = await first('select public.swap_approved_leave_dates($1,$2,$3,$4
 await db.exec('reset role');
 assert.match(devSwap.id, /^[a-f0-9-]{36}$/);
 assert.deepEqual(await dates(), originalDates);
-console.log('PASS same-area CPC and DEV swaps, eligibility checks, stale retry, rollback and audit');
+const tmu = await first("select id from areas where code='tmu'");
+await db.query("update bidders set bid_role='TMC', area_id=$3 where id in ($1,$2)", [a.id,b.id,tmu.id]);
+await db.query("update leave_slots set area_id=$3, slot_group='cpc' where source_leave_request_id in ($1,$2)", [requestA,requestB,tmu.id]);
+await db.exec('set role authenticated');
+assert.match((await swap()).id, /^[a-f0-9-]{36}$/);
+await db.exec('reset role');
+assert.deepEqual(Object.fromEntries((await dates()).map(row => [row.leave_request_id,row.leave_date])),{[requestA]:dateB,[requestB]:dateA});
+console.log('PASS same-area CPC and DEV swaps, TMU TMC swaps, eligibility checks, stale retry, rollback and audit');
 await db.close();
