@@ -6259,6 +6259,7 @@ function approvedLeaveSwapDate(item) {
 
 function approvedLeaveSwapCategory(item) {
   if (item.bidRole === "CPC") return "CPC";
+  if (item.bidRole === "TMC" && item.area === "TMU") return "TMC";
   return ["R-DEV", "D-DEV", "DEV", "TMCIT"].includes(item.bidRole) ? "DEV" : "";
 }
 
@@ -6301,7 +6302,7 @@ async function swapApprovedLeaveDates(first, second) {
     throw new Error("Choose approved dates from two different bidders.");
   }
   if (!approvedLeaveSwapPartners(first, second)) {
-    throw new Error("Choose two CPC bidders or two DEV bidders from the same area.");
+    throw new Error("Choose two bidders from the same area and category (CPC, DEV, or TMC in TMU).");
   }
   const client = supabaseClient();
   if (!client || !supabaseState.connected) throw new Error("Connect to Supabase to swap approved leave.");
